@@ -831,7 +831,11 @@ function placeProps(buildings, roads, land, sampleHeight, signals = [], rails = 
         extra: variant === 1 ? span * 1.05 : span * 0.78,
       });
     }
-    if (building.kind !== KIND.HISTORIC && height > 14 && building.area > 50 && !building.roofShape) {
+    // The centroid of an L, a ring or a courtyard block can fall outside the
+    // roof, which left plant rooms hanging in the air beside the tower.
+    const onRoof = (x, z, r = 0) => [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].every(([dx, dz]) =>
+      pointInPoly(x + dx, z + dz, outer) && !building.rings.slice(1).some((hole) => pointInPoly(x + dx, z + dz, hole)));
+    if (building.kind !== KIND.HISTORIC && height > 14 && building.area > 50 && !building.roofShape && onRoof(c[0], c[1], 3)) {
       if (height > 220) {
         props.push({ kind: PROP.PENTHOUSE, variant: 1, x: c[0], y: building.topY, z: c[1], rot: 0, scale: 7, extra: 14 });
       } else {
@@ -844,6 +848,7 @@ function placeProps(buildings, roads, land, sampleHeight, signals = [], rails = 
       for (let i = 0; i < n; i++) {
         const ang = rng() * Math.PI * 2;
         const rad = 1.5 + rng() * 4;
+        if (!onRoof(c[0] + Math.cos(ang) * rad, c[1] + Math.sin(ang) * rad, 1.5)) continue;
         props.push({
           kind: rng() > 0.5 ? PROP.AC : PROP.TANK,
           variant: 0,

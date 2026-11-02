@@ -165,6 +165,8 @@ test('a tiny city compiles into decodable chunks', () => {
     way(7, { railway: 'subway', ref: '2', tunnel: 'yes' }, [[-15, -120], [-15, 120]]),
     way(8, { railway: 'subway', ref: '4', bridge: 'yes' }, [[-150, -100], [-150, 120]]),
     way(10, { railway: 'station', name: '陆家嘴' }, square(-140, -10, -130, 20)),
+    // A U-shaped block: its centroid is in the open courtyard.
+    way(11, { building: 'office', height: '30' }, [[-120, 60], [-60, 60], [-60, 110], [-70, 110], [-70, 70], [-110, 70], [-110, 110], [-120, 110], [-120, 60]]),
   ];
   const grid = {
     originX: -400, originZ: -400, step: 40, cols: 20, rows: 20,
@@ -191,6 +193,10 @@ test('a tiny city compiles into decodable chunks', () => {
   assert.equal(city.rails.lines[0].bridge, true);
   const piers = [...city.tiles.values()].flatMap((t) => t.props).filter((p) => Math.abs(p.x + 150) < 1);
   assert.ok(piers.length >= 4, `viaduct piers: ${piers.length}`);
+  // No plant room or tank stands in the U's open courtyard.
+  const floating = [...city.tiles.values()].flatMap((t) => t.props)
+    .filter((p) => p.y > 20 && p.x > -110 && p.x < -70 && p.z > 72 && p.z < 110);
+  assert.equal(floating.length, 0);
   assert.ok(city.manifest.waterLevel != null);
   assert.ok(Array.isArray(city.manifest.bridges));
   const tile = city.tiles.values().next().value;
