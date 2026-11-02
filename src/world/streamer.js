@@ -201,10 +201,14 @@ function paintTerrain(sheet, roads) {
       cg = 0.48 + 0.08 * t;
       cb = 0.45 + 0.06 * t;
     } else {
+      // Inner Shanghai is mostly paved: courtyards, car parks and lanes, with
+      // some turf. Real parks and greens come from OSM polygons on top.
       const h = blockHash(Math.floor(x / 32), Math.floor(z / 32));
-      if (h < 0.58) { cr = 0.38; cg = 0.5; cb = 0.3; }
-      else if (h < 0.82) { cr = 0.62; cg = 0.6; cb = 0.54; }
-      else { cr = 0.46; cg = 0.52; cb = 0.36; }
+      if (h < 0.2) { cr = 0.38; cg = 0.5; cb = 0.3; }
+      else if (h < 0.3) { cr = 0.46; cg = 0.52; cb = 0.36; }
+      else if (h < 0.7) { cr = 0.6; cg = 0.58; cb = 0.53; }
+      else if (h < 0.9) { cr = 0.52; cg = 0.51; cb = 0.48; }
+      else { cr = 0.66; cg = 0.62; cb = 0.55; }
     }
     col[i * 3] = cr * shade;
     col[i * 3 + 1] = cg * shade;
