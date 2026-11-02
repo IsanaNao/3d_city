@@ -212,6 +212,9 @@ stayMat.onBeforeCompile = (shader) => {
     `);
 };
 stayMat.customProgramCacheKey = () => 'bridge-stay-2';
+// A transparent double-sided material is drawn back face then front face by
+// default, which flips side and bumps the material version twice per draw.
+stayMat.forceSinglePass = true;
 
 function stayRibbons(stays, width) {
   const pos = [];

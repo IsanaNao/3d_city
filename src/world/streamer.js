@@ -10,8 +10,8 @@ import { lampPools, lampScene } from './lamplight.js';
 import { DETAIL_LAYER, WATER_LAYER } from './mirror.js';
 import { createBridges, syncBridgeNight } from './bridges.js';
 import { createEmbankments, embankmentSegments } from './embankment.js';
-import { createLandmarks, syncLandmarkNight } from './landmarks.js';
-import { mergeChildren } from './merge.js';
+import { LOCAL_AXIS_MATERIALS, createLandmarks, syncLandmarkNight } from './landmarks.js';
+import { mergeAcross, mergeChildren } from './merge.js';
 import { createClusters } from './clusters.js';
 import { buildTerrainChunks, repaintTerrain, updateTerrainLod } from './terrainlod.js';
 import {
@@ -464,7 +464,7 @@ export function createStreamer({ scene, getView }) {
       scene.add(terrainMesh);
       this.update();
       if (city.manifest.landmarks?.length) {
-        const models = mergeChildren(createLandmarks(city.manifest.landmarks));
+        const models = mergeAcross(mergeChildren(createLandmarks(city.manifest.landmarks)), LOCAL_AXIS_MATERIALS);
         scene.add(models);
         this.landmarks = models;
       }

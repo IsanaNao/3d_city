@@ -2356,9 +2356,15 @@ function localRing(item, yaw) {
   });
 }
 
+// Materials whose shaders read the model's own axes; merging them across
+// models would turn their panel grids.
+export const LOCAL_AXIS_MATERIALS = new Set([swfcGlass, swfcEdgeMat]);
+
 export function createLandmarks(list) {
   const group = new THREE.Group();
   group.name = 'landmarks';
+  // Kept on the group: merging across models can empty the per-model groups.
+  group.userData.list = list || [];
   for (const item of list || []) {
     const build = BUILDERS[item.id];
     if (!build) continue;
