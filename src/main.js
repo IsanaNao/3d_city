@@ -1,7 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { sunVector, duskHaze } from './shared/sun.js';
+import { sunVector, duskHaze, lightShow } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
 import { boatPose, createBoats, stepBoats } from './sim/crowd.js';
 import { CAR_STRIDE, PERSON_STRIDE } from './sim/poses.js';
@@ -106,6 +106,8 @@ scene.add(beyond);
 let waterLevel = 0;
 const skyPreset = params.get('sky') || '';
 const pearlPin = params.get('pearl') || '';
+// ?show=1 runs the riverfront light show at any hour, ?show=0 never.
+const showPin = params.get('show') === '1' ? 'on' : params.get('show') === '0' ? 'off' : '';
 const hazeFog = new THREE.Color(0.86, 0.78, 0.74);
 
 const keys = new Set();
@@ -166,6 +168,7 @@ function applySun() {
   cityUniforms.uHaze.value = haze;
   if (haze > 0) env.fogColor.lerp(hazeFog, haze * 0.6);
   syncPearlShow(hour, pearlPin);
+  cityUniforms.uLightShow.value = lightShow(hour, showPin);
   const shadowMoved = env.follow(controls.target, camera);
   cityUniforms.uSkyGain.value = 1 / env.exposure;
   post.apply(env, controls.target.y);

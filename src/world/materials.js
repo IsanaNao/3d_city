@@ -20,6 +20,10 @@ export const cityUniforms = {
   uShowNext: { value: 0 },
   uShowFade: { value: 0 },
   uShowPhase: { value: 0 },
+  // The Pearl's current colour, and 0..1 for how far the riverfront towers
+  // have joined its show (src/shared/sun.js lightShow).
+  uShowRGB: { value: new THREE.Color(1, 0.1, 0.3) },
+  uLightShow: { value: 0 },
   uNightBlue: { value: 0.35 },
   uLampOn: { value: 0 },
   uLampMap: { value: null },
@@ -108,6 +112,8 @@ uniform float uDark;
 uniform float uTime;
 uniform float uNightBlue;
 uniform float uShowScheme;
+uniform vec3 uShowRGB;
+uniform float uLightShow;
 uniform float uShowPhase;
 uniform vec3 uSunDir;
 uniform vec3 uSunGlint;
@@ -591,6 +597,24 @@ const FACADE_MAIN = /* glsl */`
       gEmissive = mix(gEmissive, screen * 0.85 * pix, uNight);
       diffuseColor.rgb *= mix(1.0, 0.25, uNight);
     }
+    // The riverfront light show: Lujiazui's tall towers take the Pearl's
+    // colour together. A wave sweeps across the skyline, so neighbouring
+    // towers light in turn, and bright bands climb each facade. Outside the
+    // show window this is off and the towers keep their own night look.
+    // Rings ripple out from the Pearl across the Lujiazui peninsula, so only
+    // part of the skyline is lit at a time; the north bank is not part of it.
+    vec2 fromPearl = vWorld.xz - vec2(-242.0, -321.0);
+    float onPeninsula = 1.0 - smoothstep(1300.0, 1500.0, length(vWorld.xz - vec2(250.0, 60.0)));
+    if (uLightShow > 0.001 && height > 90.0 && vWorld.x > -950.0 && onPeninsula > 0.0) {
+      float sweep = pow(0.5 + 0.5 * sin(length(fromPearl) * 0.009 - uTime * 0.7), 3.0);
+      float climb = fract(v / max(height, 1.0) * 1.4 - uTime * 0.16 + fract(sf * 3.7) * 0.3);
+      float band = smoothstep(0.0, 0.06, climb) * (1.0 - smoothstep(0.1, 0.2, climb));
+      vec3 accent = mix(uShowRGB, vec3(1.0), 0.6);
+      vec3 showCol = (uShowRGB * 0.85 * (0.12 + 1.1 * sweep) + accent * band * (0.35 + 0.9 * sweep));
+      float amount = uLightShow * uNight * onPeninsula;
+      gEmissive = mix(gEmissive, showCol * (0.55 + 0.45 * pane), amount * 0.85);
+      diffuseColor.rgb *= 1.0 - 0.6 * amount;
+    }
     if (tall > 0.55) {
       float parapet = smoothstep(0.94, 0.975, v / height) * (1.0 - smoothstep(0.99, 1.0, v / height));
       gEmissive += vec3(0.75, 0.82, 0.92) * uNight * parapet * 0.34;
@@ -654,7 +678,7 @@ function patchFacade(shader) {
 export function createBuildingMaterial() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   material.onBeforeCompile = patchFacade;
-  material.customProgramCacheKey = () => 'sh-facade-29';
+  material.customProgramCacheKey = () => 'sh-facade-31';
   return material;
 }
 

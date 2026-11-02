@@ -2390,6 +2390,7 @@ export function syncPearlShow(hour, pin) {
   const rgb = SCHEME_RGB[show.scheme];
   const nxt = SCHEME_RGB[show.next];
   const mix = (i) => rgb[i] * (1 - show.fade) + nxt[i] * show.fade;
+  cityUniforms.uShowRGB.value.setRGB(mix(0), mix(1), mix(2));
   beamMat.uniforms.uColor.value.setRGB(mix(0), mix(1), mix(2));
   legMat.emissive.setRGB(mix(0) * 0.8, mix(1) * 0.8, mix(2) * 0.8);
   pearlBand.emissive.setRGB(mix(0), mix(1), mix(2));
