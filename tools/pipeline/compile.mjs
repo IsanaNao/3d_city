@@ -1230,7 +1230,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       const [bx, bz] = b.split('_').map(Number);
       return az - bz || ax - bx;
     }),
-    files: { roads: 'roads.json', rails: 'rails.json' },
+    files: { roads: 'roads.json', rails: 'rails.json', skyline: 'skyline.json' },
     counts: {
       buildings: keptBuildings.length,
       landmarks: landmarks.length,
@@ -1272,6 +1272,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     manifest, tiles, terrain: carved,
     roads: { nodes: graph.nodes, edges: graph.edges, walks: sidewalkWalks(draped) },
     rails: railJson,
+    skyline: skylineBoxes(keptBuildings),
   };
 }
 
@@ -1434,12 +1435,52 @@ function sidewalkWalks(roads) {
   return walks;
 }
 
+// One oriented box per building across the whole area, for the stand-in
+// skyline drawn where a tile is not streamed in. The box takes the edge
+// direction that gives the smallest footprint rectangle.
+export function skylineBoxes(buildings) {
+  const out = [];
+  for (const building of buildings) {
+    const ring = building.rings?.[0];
+    const h = building.topY - building.baseY;
+    if (!ring || ring.length < 3 || h < 4 || (building.area || 0) < 60) continue;
+    let best = null;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 1) continue;
+      const ux = (b[0] - a[0]) / len;
+      const uz = (b[1] - a[1]) / len;
+      let u0 = Infinity; let u1 = -Infinity; let v0 = Infinity; let v1 = -Infinity;
+      for (const p of ring) {
+        const u = p[0] * ux + p[1] * uz;
+        const v = -p[0] * uz + p[1] * ux;
+        if (u < u0) u0 = u; if (u > u1) u1 = u;
+        if (v < v0) v0 = v; if (v > v1) v1 = v;
+      }
+      const area = (u1 - u0) * (v1 - v0);
+      if (!best || area < best.area) best = { area, ux, uz, u0, u1, v0, v1 };
+    }
+    if (!best) continue;
+    const cu = (best.u0 + best.u1) / 2;
+    const cv = (best.v0 + best.v1) / 2;
+    const x = cu * best.ux - cv * best.uz;
+    const z = cu * best.uz + cv * best.ux;
+    const r1 = (v) => Math.round(v * 10) / 10;
+    out.push(r1(x), r1(z), r1(best.u1 - best.u0), r1(best.v1 - best.v0),
+      Math.round(Math.atan2(-best.uz, best.ux) * 1000) / 1000, r1(building.baseY), r1(h), building.kind);
+  }
+  return out;
+}
+
 export function writeCity(result, area) {
   fs.mkdirSync(area.outDir, { recursive: true });
   fs.writeFileSync(path.join(area.outDir, 'manifest.json'), JSON.stringify(result.manifest, null, 2));
   fs.writeFileSync(path.join(area.outDir, 'terrain.bin'), encodeTerrain(result.terrain));
   fs.writeFileSync(path.join(area.outDir, 'roads.json'), JSON.stringify(result.roads));
   fs.writeFileSync(path.join(area.outDir, 'rails.json'), JSON.stringify(result.rails));
+  fs.writeFileSync(path.join(area.outDir, 'skyline.json'), JSON.stringify({ stride: 8, boxes: result.skyline }));
   for (const [key, tile] of result.tiles) {
     fs.writeFileSync(path.join(area.outDir, `t_${key}.bin`), encodeTile(tile));
   }

@@ -12,6 +12,7 @@ import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
 import { LampLight } from './world/lamplight.js';
 import { DETAIL_LAYER, WaterMirror, WATER_LAYER } from './world/mirror.js';
+import { createOutskirts, outskirtsLayout, riverRibbon, traceRiverExit } from './world/outskirts.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { syncBridgeNight } from './world/bridges.js';
 import { promenadeLanes, syncEmbankmentNight } from './world/embankment.js';
@@ -480,6 +481,20 @@ async function boot() {
   let lowest = Infinity;
   for (const h of city.terrain.heights) if (h < lowest) lowest = h;
   beyond.position.y = Math.min(waterLevel, lowest) - 1.5;
+  // A skyline of plain blocks past the compiled area, kept off the Huangpu,
+  // whose course is traced to the edge and carried on as a strip of water.
+  const bounds = city.manifest.bounds;
+  const river = city.manifest.riverCenter || [];
+  const isWet = (x, z) => streamer.heightAt(x, z) < waterLevel + 0.2;
+  const rivers = river.length > 4 && params.get('outskirts') !== '0'
+    ? [traceRiverExit(river[0], river[3], isWet, bounds), traceRiverExit(river.at(-1), river.at(-4), isWet, bounds)]
+    : [];
+  if (bounds && params.get('outskirts') !== '0') {
+    scene.add(createOutskirts(outskirtsLayout(bounds, rivers), beyond.position.y));
+    const ribbon = new THREE.Mesh(riverRibbon(rivers, beyond.position.y + 0.6), streamer.carpetMat);
+    ribbon.name = 'outskirts-river';
+    scene.add(ribbon);
+  }
 
   strollers = createPromenade(promenadeLanes(city.manifest.embankments, city.terrain, waterLevel));
   if (strollers.people.length) {

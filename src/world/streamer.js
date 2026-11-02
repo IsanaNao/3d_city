@@ -13,6 +13,7 @@ import { createEmbankments, embankmentSegments } from './embankment.js';
 import { LOCAL_AXIS_MATERIALS, createLandmarks, syncLandmarkNight } from './landmarks.js';
 import { mergeAcross, mergeChildren } from './merge.js';
 import { createClusters } from './clusters.js';
+import { createSkyline } from './outskirts.js';
 import { buildTerrainChunks, repaintTerrain, updateTerrainLod } from './terrainlod.js';
 import {
   cupolaMesh, instanceProps, lampGeometries, lampHeadMaterial, signMesh, signalGeometry, staticPropMesh, treeGeometry, treeGeometryFar,
@@ -259,7 +260,9 @@ export async function loadCity(area, base) {
     fetch(`${root}terrain.tile`).then((r) => r.arrayBuffer()),
     fetch(`${root}rails.json`).then((r) => r.json()),
   ]);
-  return { manifest, terrain: decodeTerrain(terrainBuf), rails, root };
+  // The stand-in skyline is optional; an older compile has none.
+  const skyline = await fetch(`${root}skyline.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  return { manifest, terrain: decodeTerrain(terrainBuf), rails, skyline, root };
 }
 
 export function createStreamer({ scene, getView }) {
@@ -273,6 +276,7 @@ export function createStreamer({ scene, getView }) {
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x3c4148, roughness: 0.5, metalness: 0.5 });
   const headMat = lampHeadMaterial();
   let waterCount = 0;
+  let skyline = null;
   const loaded = new Map();
   const loading = new Set();
   const pickables = [];
@@ -418,6 +422,7 @@ export function createStreamer({ scene, getView }) {
       group.userData.key = key;
       scene.add(group);
       clusters.add(group, tile.tx, tile.tz);
+      skyline?.hide(key);
       if (group.userData.pools) lampScene.add(group.userData.pools);
       if (group.userData.water) waterCount += 1;
       loaded.set(key, group);
@@ -433,6 +438,7 @@ export function createStreamer({ scene, getView }) {
     if (!group) return;
     scene.remove(group);
     clusters.remove(group);
+    skyline?.show(key);
     if (group.userData.pools) {
       lampScene.remove(group.userData.pools);
       group.userData.pools.dispose();
@@ -465,6 +471,8 @@ export function createStreamer({ scene, getView }) {
       onBank = hardBankHash(embankmentSegments(city.manifest.embankments));
       known = new Set(city.manifest.tiles);
       signAtlas.current = atlas;
+      skyline = createSkyline(city.skyline, (x, z) => tileKey(...tileOf(x, z)));
+      if (skyline) scene.add(skyline.mesh);
       sheet = paintTerrain(terrainSheet(grid, waterLevel, city.manifest.embankments), null);
       terrainMesh = buildTerrainChunks(sheet, carpetMat);
       scene.add(terrainMesh);
