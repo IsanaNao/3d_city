@@ -95,10 +95,12 @@ sky.frustumCulled = false;
 sky.renderOrder = -1;
 scene.add(sky);
 // Beyond the area: plain ground in the grey of unbuilt land, out to the horizon haze.
-const beyond = new THREE.Mesh(
-  new THREE.CircleGeometry(30000, 64).rotateX(-Math.PI / 2),
-  new THREE.MeshStandardMaterial({ color: 0x8a8a86, roughness: 0.95 }),
-);
+// The city goes on past the compiled area: the plane wears the same city
+// carpet as the far terrain, so the horizon is streets, not a grey disc.
+const beyondGeo = new THREE.CircleGeometry(30000, 64).rotateX(-Math.PI / 2);
+beyondGeo.setAttribute('color', new THREE.Float32BufferAttribute(
+  new Float32Array(beyondGeo.getAttribute('position').count * 3).fill(0.5), 3));
+const beyond = new THREE.Mesh(beyondGeo, new THREE.MeshStandardMaterial({ color: 0x8a8a86, roughness: 0.95 }));
 beyond.receiveShadow = true;
 scene.add(beyond);
 let waterLevel = 0;
@@ -409,6 +411,7 @@ async function boot() {
   }
 
   await streamer.start(city, signAtlas);
+  beyond.material = streamer.carpetMat;
   waterLevel = city.manifest.waterLevel ?? streamer.heightAt(0, 0);
   let lowest = Infinity;
   for (const h of city.terrain.heights) if (h < lowest) lowest = h;

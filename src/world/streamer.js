@@ -263,6 +263,7 @@ export function createStreamer({ scene, getView }) {
   const roadMat = createRoadMaterial();
   const waterMat = createWaterMaterial();
   const groundMat = createGroundMaterial();
+  const carpetMat = createGroundMaterial({ carpet: true });
   const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 });
   const signalMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25 });
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x3c4148, roughness: 0.5, metalness: 0.5 });
@@ -445,6 +446,7 @@ export function createStreamer({ scene, getView }) {
 
   return {
     buildingMat,
+    carpetMat,
     roadMat,
     waterMat,
     headMat,
@@ -460,7 +462,7 @@ export function createStreamer({ scene, getView }) {
       known = new Set(city.manifest.tiles);
       signAtlas.current = atlas;
       sheet = paintTerrain(terrainSheet(grid, waterLevel, city.manifest.embankments), null);
-      terrainMesh = buildTerrainChunks(sheet, groundMat);
+      terrainMesh = buildTerrainChunks(sheet, carpetMat);
       scene.add(terrainMesh);
       this.update();
       if (city.manifest.landmarks?.length) {

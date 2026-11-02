@@ -669,15 +669,20 @@ ${layerConsts('G', GROUND_LAYERS)}
 ${PHOTO_PARS}
 `;
 
-export function createGroundMaterial() {
+// carpet: the whole-area terrain and the plane beyond it. Past about a
+// kilometre they read as dense city (street blocks by day, a lit street grid
+// at night) instead of the turf-and-yard patchwork, which from a drone looked
+// like farmland around Lujiazui.
+export function createGroundMaterial({ carpet = false } = {}) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 });
+  if (carpet) material.defines = { CITY_CARPET: '' };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, cityUniforms, photoUniforms);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${WORLD_VERT_PARS}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WORLD_VERT_SET}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${WORLD_VERT_PARS}\n${LAMP_PARS}\n${NOISE}\n${GROUND_PARS}`)
+      .replace('#include <common>', `#include <common>\n${WORLD_VERT_PARS}\n${LAMP_PARS}\n${NOISE}\n${GROUND_PARS}\n#ifdef CITY_CARPET\nuniform float uNight;\n#endif`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
           vec3 c = pow(diffuseColor.rgb, vec3(2.2));
@@ -713,11 +718,50 @@ export function createGroundMaterial() {
             c = mix(c, c * 0.52, joint);
           }
           diffuseColor.rgb = c;
-        }`)
+        }
+        #ifdef CITY_CARPET
+        {
+          float dist = distance(cameraPosition, vWorld);
+          float k = smoothstep(700.0, 1500.0, dist);
+          bool wet = vColor.b > vColor.r + 0.05 && vColor.g < 0.25;
+          if (k > 0.0 && !wet) {
+            // 64 m street blocks, each split into a few roofs; about one block
+            // in nine is a park. Below a pixel the pattern resolves to its mean.
+            // Districts turn and their blocks change size, so from above the
+            // grid does not read as one ruled sheet laid over the real streets.
+            vec2 wq = vWorld.xz;
+            float ang = (vnoise(wq * 0.0006) - 0.5) * 1.3;
+            vec2 q = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * wq
+              + 22.0 * vec2(vnoise(wq * 0.003), vnoise(wq * 0.003 + 9.1));
+            vec2 bp = q / mix(46.0, 92.0, vnoise(wq * 0.0011 + 3.0));
+            vec2 id = floor(bp);
+            vec2 f = fract(bp);
+            vec2 fwb = max(fwidth(bp), vec2(1e-4));
+            float aaB = smoothstep(0.08, 0.3, max(fwb.x, fwb.y));
+            float streetSharp = 1.0 - step(0.1, f.x) * step(0.1, f.y);
+            float street = mix(streetSharp, 0.19, aaB);
+            float park = step(0.89, hash12(id + 7.3));
+            vec2 sub = floor(f * 3.0);
+            float hb = hash12(id * 3.1 + sub);
+            vec3 roof = mix(vec3(0.36, 0.36, 0.37), vec3(0.56, 0.53, 0.49), hb);
+            roof = mix(roof, vec3(0.42, 0.5, 0.56), step(0.92, hb));
+            roof = mix(roof, vec3(0.45, 0.47, 0.44), aaB);
+            vec3 block = mix(roof, vec3(0.31, 0.38, 0.25), park);
+            vec3 city = mix(block, vec3(0.27, 0.27, 0.28), street);
+            diffuseColor.rgb = mix(diffuseColor.rgb, city, k);
+            // Night: an orange street grid and scattered lit windows.
+            vec2 wp = vWorld.xz / 5.0;
+            float aaW = smoothstep(0.3, 1.0, max(fwidth(wp.x), fwidth(wp.y)));
+            float win = mix(step(0.82, hash12(floor(wp))), 0.18, aaW) * (1.0 - street) * (1.0 - park);
+            vec3 winCol = mix(vec3(1.0, 0.82, 0.58), vec3(0.85, 0.9, 1.0), step(0.5, hash12(id + 1.7)));
+            totalEmissiveRadiance += uNight * k * (win * winCol * 0.22 + street * vec3(1.0, 0.6, 0.3) * 0.2);
+          }
+        }
+        #endif`)
       .replace('#include <normal_fragment_maps>', PHOTO_NORMAL)
       .replace('#include <lights_fragment_end>', LAMP_READ);
   };
-  material.customProgramCacheKey = () => 'sh-ground-3';
+  material.customProgramCacheKey = () => (carpet ? 'sh-ground-carpet-2' : 'sh-ground-3');
   return material;
 }
 
