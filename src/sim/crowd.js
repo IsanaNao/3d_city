@@ -89,10 +89,13 @@ export function createBoats(waterY, centerline) {
   const line = (centerline || []).filter((p) => Array.isArray(p) && p.length >= 2);
   if (line.length >= 6) {
     const path = curvePath(line, waterY);
+    // cruise: the share of the lane that are the big lit sightseeing boats;
+    // the rest are small launches. The slow inner lane by the Bund is all cruise.
     const lanes = [
-      { offset: 24, speed: 3.4, dir: 1 },
-      { offset: -40, speed: 2.7, dir: -1 },
-      { offset: 78, speed: 4.1, dir: 1 },
+      { offset: 24, speed: 3.4, dir: 1, cruise: 0.5 },
+      { offset: -40, speed: 2.7, dir: -1, cruise: 0.5 },
+      { offset: 78, speed: 4.1, dir: 1, cruise: 0 },
+      { offset: -92, speed: 2.1, dir: -1, cruise: 1, count: 4 },
     ];
     let near0 = 0;
     let near1 = path.length;
@@ -105,14 +108,16 @@ export function createBoats(waterY, centerline) {
     const span = Math.max(120, near1 - near0);
     const boats = [];
     for (const lane of lanes) {
-      for (let i = 0; i < 5; i++) {
+      const n = lane.count || 5;
+      for (let i = 0; i < n; i++) {
         boats.push({
           path,
           offset: lane.offset,
           speed: lane.speed,
           dir: lane.dir,
-          dist: near0 + span * (i + 0.22) / 5,
+          dist: near0 + span * (i + 0.22) / n,
           y: waterY + 0.15,
+          cruise: (i % 2) < lane.cruise * 2 - 0.01 || lane.cruise >= 1,
         });
       }
     }

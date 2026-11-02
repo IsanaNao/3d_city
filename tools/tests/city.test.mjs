@@ -315,3 +315,18 @@ test('worker pose buffers match the simulation and segments cover every edge', a
   }
   assert.equal(roadSegmentBuffer(roads).length, 2 * 2 * 4);
 });
+
+test('the river carries big lit cruise boats as well as launches', async () => {
+  const { createBoats, boatPose } = await import('../../src/sim/crowd.js');
+  const line = Array.from({ length: 40 }, (_, i) => [-880, -1200 + i * 60]);
+  const boats = createBoats(0.45, line);
+  const cruise = boats.filter((b) => b.cruise);
+  assert.ok(cruise.length >= 6, `${cruise.length} cruise boats`);
+  assert.ok(boats.length - cruise.length >= 6, 'launches stay on the river too');
+  // Every boat sits on the water, inside the channel.
+  for (const b of boats) {
+    const p = boatPose(b);
+    assert.ok(Math.abs(p.y - 0.6) < 0.5);
+    assert.ok(Math.abs(p.x + 880) < 120, `boat at x ${p.x}`);
+  }
+});

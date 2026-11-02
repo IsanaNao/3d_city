@@ -1032,7 +1032,13 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       const y = points.map(([x, z]) => {
         const ground = sampleDeck(x, z);
         if (rail.bridge) return ground + 7;
-        if (rail.tunnel) return ground + 0.5;
+        if (rail.tunnel) {
+          // Under the river the tunnel is not drawn on the water: it drops
+          // below the surface, and the trains with it, until the far bank.
+          const bed = sampleHeight(x, z);
+          if (waterLevel != null && bed < waterLevel + 0.4) return waterLevel - 4;
+          return ground + 0.5;
+        }
         return ground + 0.35;
       });
       railPieces.push({ ...rail, points, y });

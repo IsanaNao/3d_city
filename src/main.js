@@ -18,7 +18,7 @@ import { syncEmbankmentNight } from './world/embankment.js';
 import { loadPhotoTextures } from './world/textures.js';
 import { signMaterial } from './world/props.js';
 import {
-  WAKE_LAYER, carPaint, createBoatFleet, createCarFleet, createPersonFleet, createTrainMesh, pantsPaint, setVehicleMatrix, shirtPaint,
+  WAKE_LAYER, carPaint, createBoatFleet, createCruiseFleet, createCarFleet, createPersonFleet, createTrainMesh, pantsPaint, setVehicleMatrix, shirtPaint,
 } from './world/vehicles.js';
 
 const base = import.meta.env.BASE_URL;
@@ -135,6 +135,7 @@ let streetSpare = { cars: null, people: null };
 let people = null;
 let boats = null;
 let boatMesh = null;
+let cruiseMesh = null;
 let trains = null;
 let trainMesh = null;
 let trainList = [];
@@ -176,6 +177,10 @@ function applySun() {
   signsMat.emissiveIntensity = 0.15 + night * 0.9;
   if (cars) cars.lampMat.emissiveIntensity = 0.05 + night * 5;
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
+  if (cruiseMesh) {
+    cruiseMesh.winMat.emissiveIntensity = night * 1.1;
+    cruiseMesh.trimMat.emissiveIntensity = 0.03 + night * 2.2;
+  }
   if (trainMesh) trainMesh.windows.material.emissiveIntensity = night * 1.2;
   clockEl.textContent = formatHour(hour);
   return shadowMoved;
@@ -418,8 +423,15 @@ async function boot() {
   beyond.position.y = Math.min(waterLevel, lowest) - 1.5;
 
   boats = createBoats(waterLevel, city.manifest.riverCenter);
+  // Launches and cruise boats are separate fleets; every boat keeps a wake.
   boatMesh = createBoatFleet(boats.length);
+  boatMesh.body.count = boatMesh.glass.count = boatMesh.lamps.count = boats.filter((b) => !b.cruise).length;
   scene.add(boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake);
+  const cruising = boats.filter((b) => b.cruise).length;
+  if (cruising) {
+    cruiseMesh = createCruiseFleet(cruising);
+    scene.add(cruiseMesh.body, cruiseMesh.windows, cruiseMesh.trim);
+  }
   const lines = prepareLines(city.rails);
   trainList = createTrains(lines);
   if (trainList.length) {
@@ -559,14 +571,31 @@ renderer.setAnimationLoop(() => {
       streetFresh = false;
     }
     if (boatMesh && boats) {
+      let launch = 0;
+      let cruise = 0;
       boats.forEach((boat, i) => {
         const pose = boatPose(boat);
-        const boatScale = 0.78 + (i % 5) * 0.11;
-        setVehicleMatrix(boatMesh.body, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
-        setVehicleMatrix(boatMesh.glass, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
-        setVehicleMatrix(boatMesh.lamps, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
+        if (boat.cruise && cruiseMesh) {
+          const s = 0.9 + (cruise % 3) * 0.08;
+          for (const mesh of [cruiseMesh.body, cruiseMesh.windows, cruiseMesh.trim]) {
+            setVehicleMatrix(mesh, cruise, cruiseMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, s);
+          }
+          setVehicleMatrix(boatMesh.wake, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, 2.2 * s);
+          cruise += 1;
+          return;
+        }
+        const boatScale = 0.78 + (launch % 5) * 0.11;
+        setVehicleMatrix(boatMesh.body, launch, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
+        setVehicleMatrix(boatMesh.glass, launch, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
+        setVehicleMatrix(boatMesh.lamps, launch, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
         setVehicleMatrix(boatMesh.wake, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
+        launch += 1;
       });
+      if (cruiseMesh) {
+        cruiseMesh.body.instanceMatrix.needsUpdate = true;
+        cruiseMesh.windows.instanceMatrix.needsUpdate = true;
+        cruiseMesh.trim.instanceMatrix.needsUpdate = true;
+      }
       boatMesh.body.instanceMatrix.needsUpdate = true;
       boatMesh.glass.instanceMatrix.needsUpdate = true;
       boatMesh.lamps.instanceMatrix.needsUpdate = true;
