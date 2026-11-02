@@ -330,3 +330,16 @@ test('the river carries big lit cruise boats as well as launches', async () => {
     assert.ok(Math.abs(p.x + 880) < 120, `boat at x ${p.x}`);
   }
 });
+
+test('promenade strollers walk both ways and favour the Bund', async () => {
+  const { createPromenade, personPose, stepCrowd } = await import('../../src/sim/crowd.js');
+  const lane = (x, bund) => ({ bund, points: [x, 8, -600, x, 8, 0, x, 8, 600] });
+  const crowd = createPromenade([lane(-1100, true), lane(-700, false)], { count: 500 });
+  const onBund = crowd.people.filter((p) => personPose(p).x < -900).length;
+  assert.ok(onBund > crowd.people.length * 0.7, `${onBund} of ${crowd.people.length} on the Bund`);
+  const before = crowd.people.map((p) => personPose(p).z);
+  stepCrowd(crowd, 2);
+  const moves = crowd.people.map((p, i) => personPose(p).z - before[i]).filter((d) => Math.abs(d) < 10);
+  assert.ok(moves.some((d) => d > 0.5) && moves.some((d) => d < -0.5), 'people walk both ways');
+  assert.ok(crowd.people.every((p) => Math.abs(personPose(p).y - 8) < 0.2), 'on the deck');
+});

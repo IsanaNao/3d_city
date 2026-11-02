@@ -53,6 +53,41 @@ export function createCrowd(graph, { seed = 11 } = {}) {
   return { people };
 }
 
+// Strollers on the riverside promenades, walking both ways along the lanes
+// (from promenadeLanes). The Bund deck is the busiest walk in the city, so
+// it gets most of them. Same person shape as the street crowd.
+export function createPromenade(lanes, { seed = 23, count = 2600 } = {}) {
+  const rng = mulberry32(seed);
+  const paths = [];
+  for (const lane of lanes || []) {
+    const n = lane.points.length / 3;
+    if (n < 2) continue;
+    const back = [];
+    for (let i = n - 1; i >= 0; i--) back.push(lane.points[i * 3], lane.points[i * 3 + 1], lane.points[i * 3 + 2]);
+    for (const flat of [lane.points, back]) {
+      const path = pathFromFlat(flat);
+      if (path.length > 30) paths.push({ path, length: path.length, weight: path.length * (lane.bund ? 4 : 1) });
+    }
+  }
+  const total = paths.reduce((s, p) => s + p.weight, 0);
+  const people = [];
+  if (!total) return { people };
+  for (const edge of paths) {
+    const n = Math.round((count * edge.weight) / total);
+    for (let i = 0; i < n; i++) {
+      people.push({
+        edge,
+        dist: rng() * edge.length,
+        speed: 0.6 + rng() * 0.75,
+        side: 1,
+        offset: (rng() * 2 - 1) * 2.2,
+        phase: rng() * Math.PI * 2,
+      });
+    }
+  }
+  return { people };
+}
+
 export function stepCrowd(crowd, dt) {
   if (!crowd) return;
   for (const person of crowd.people) {

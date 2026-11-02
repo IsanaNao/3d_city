@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { sunVector, duskHaze, lightShow } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
-import { boatPose, createBoats, stepBoats } from './sim/crowd.js';
+import { boatPose, createBoats, createPromenade, personPose, stepBoats, stepCrowd } from './sim/crowd.js';
 import { CAR_STRIDE, PERSON_STRIDE } from './sim/poses.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
 import { yawFromHeading } from './sim/path.js';
@@ -14,7 +14,7 @@ import { LampLight } from './world/lamplight.js';
 import { DETAIL_LAYER, WaterMirror, WATER_LAYER } from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { syncBridgeNight } from './world/bridges.js';
-import { syncEmbankmentNight } from './world/embankment.js';
+import { promenadeLanes, syncEmbankmentNight } from './world/embankment.js';
 import { loadPhotoTextures } from './world/textures.js';
 import { signMaterial } from './world/props.js';
 import {
@@ -135,6 +135,9 @@ let streetCount = 0;
 let streetPoses = { cars: new Float32Array(0), people: new Float32Array(0) };
 let streetSpare = { cars: null, people: null };
 let people = null;
+let strollers = null;
+let strollerMesh = null;
+let strollerSlots = null;
 let boats = null;
 let boatMesh = null;
 let cruiseMesh = null;
@@ -348,6 +351,35 @@ function stopStreets(reason) {
   streetBusy = false;
 }
 
+// Promenade strollers live on the main thread: a few hundred, stepped here,
+// packed like the street crowd so only the ones near the camera are drawn.
+function packStrollers() {
+  if (!strollerSlots) strollerSlots = new Int32Array(strollers.people.length).fill(-1);
+  let n = 0;
+  let repaint = false;
+  for (let i = 0; i < strollers.people.length; i++) {
+    const pose = personPose(strollers.people[i]);
+    if (!nearEye(pose.x, pose.y, pose.z, PERSON_RANGE)) continue;
+    const y = pose.y + pose.bob;
+    for (const mesh of [strollerMesh.mesh, strollerMesh.legs, strollerMesh.heads]) {
+      setVehicleMatrix(mesh, n, strollerMesh.dummy, pose.x, y, pose.z, pose.dx, pose.dz);
+    }
+    if (strollerSlots[n] !== i) {
+      strollerSlots[n] = i;
+      strollerMesh.mesh.setColorAt(n, shirtPaint(i + 7, _paint));
+      strollerMesh.legs.setColorAt(n, pantsPaint(i + 3, _paint));
+      repaint = true;
+    }
+    n += 1;
+  }
+  strollerMesh.mesh.count = strollerMesh.legs.count = strollerMesh.heads.count = n;
+  for (const mesh of [strollerMesh.mesh, strollerMesh.legs, strollerMesh.heads]) mesh.instanceMatrix.needsUpdate = true;
+  if (repaint) {
+    strollerMesh.mesh.instanceColor.needsUpdate = true;
+    strollerMesh.legs.instanceColor.needsUpdate = true;
+  }
+}
+
 // Ask the worker for the next step unless one is still in flight.
 function requestStreets(dt) {
   if (!streetWorker || streetBusy) return;
@@ -425,6 +457,11 @@ async function boot() {
   for (const h of city.terrain.heights) if (h < lowest) lowest = h;
   beyond.position.y = Math.min(waterLevel, lowest) - 1.5;
 
+  strollers = createPromenade(promenadeLanes(city.manifest.embankments, city.terrain, waterLevel));
+  if (strollers.people.length) {
+    strollerMesh = createPersonFleet(strollers.people.length);
+    scene.add(strollerMesh.mesh, strollerMesh.legs, strollerMesh.heads);
+  }
   boats = createBoats(waterLevel, city.manifest.riverCenter);
   // Launches and cruise boats are separate fleets; every boat keeps a wake.
   boatMesh = createBoatFleet(boats.length);
@@ -566,6 +603,10 @@ renderer.setAnimationLoop(() => {
     const simStep = !motionOn || (frame & 1) === 0;
     if (trafficOn && simStep) requestStreets(simDt);
     if (boats && trafficOn) stepBoats(boats, dt);
+    if (strollerMesh) {
+      if (trafficOn && simStep) stepCrowd(strollers, simDt);
+      if (simStep) packStrollers();
+    }
     if (trainsOn) stepTrains(trainList, dt);
     // Repack only when the worker has delivered new poses.
     if (streetFresh) {
@@ -648,4 +689,4 @@ renderer.setAnimationLoop(() => {
   frame += 1;
 });
 
-window.__app = { scene, camera, controls, renderer, env, post, streamer, lampLight, mirror, cityUniforms, flyTo };
+window.__app = { scene, camera, controls, renderer, env, post, streamer, lampLight, mirror, cityUniforms, flyTo, packStrollers: () => strollerMesh && packStrollers() };
