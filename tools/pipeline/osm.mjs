@@ -526,7 +526,9 @@ export function parseCity(elements, proj, sampleHeight) {
       continue;
     }
     if (el.type === 'way' && tags.railway) {
-      const skip = ['abandoned', 'disused', 'razed', 'proposed', 'construction', 'platform', 'subway_entrance'].includes(tags.railway);
+      // Stations, halts and planned lines are outlines or future routes, not track.
+      const skip = ['abandoned', 'disused', 'razed', 'proposed', 'planned', 'construction', 'platform', 'platform_edge',
+        'station', 'halt', 'stop', 'subway_entrance', 'turntable', 'buffer_stop'].includes(tags.railway);
       if (skip) continue;
       const line = elementLine(el, proj);
       if (!line || line.points.length < 2) continue;

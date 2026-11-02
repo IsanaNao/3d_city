@@ -163,6 +163,8 @@ test('a tiny city compiles into decodable chunks', () => {
     way(5, { natural: 'water', name: '黄浦江' }, square(20, -70, 70, 70)),
     way(6, { leisure: 'park', name: '外滩公园' }, square(-90, -70, -50, -30)),
     way(7, { railway: 'subway', ref: '2', tunnel: 'yes' }, [[-15, -120], [-15, 120]]),
+    way(8, { railway: 'subway', ref: '4', bridge: 'yes' }, [[-150, -100], [-150, 120]]),
+    way(10, { railway: 'station', name: '陆家嘴' }, square(-140, -10, -130, 20)),
   ];
   const grid = {
     originX: -400, originZ: -400, step: 40, cols: 20, rows: 20,
@@ -184,8 +186,11 @@ test('a tiny city compiles into decodable chunks', () => {
   const east = city.roads.edges.find((edge) => edge.points[0] < -50 && edge.points[3] > edge.points[0]);
   assert.ok(east, 'eastbound edge exists');
   assert.ok(east.points[2] > 30, 'eastbound lane is south of z=30');
+  // Underground metro and station outlines are not drawn; the viaduct is, on columns.
   assert.equal(city.rails.lines.length, 1);
-  assert.equal(city.rails.lines[0].tunnel, true);
+  assert.equal(city.rails.lines[0].bridge, true);
+  const piers = [...city.tiles.values()].flatMap((t) => t.props).filter((p) => Math.abs(p.x + 150) < 1);
+  assert.ok(piers.length >= 4, `viaduct piers: ${piers.length}`);
   assert.ok(city.manifest.waterLevel != null);
   assert.ok(Array.isArray(city.manifest.bridges));
   const tile = city.tiles.values().next().value;

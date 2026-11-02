@@ -573,7 +573,7 @@ function junctionPoints(roads) {
   return [...count.entries()].filter(([, n]) => n >= 2).map(([key]) => at.get(key));
 }
 
-function placeProps(buildings, roads, land, sampleHeight, signals = []) {
+function placeProps(buildings, roads, land, sampleHeight, signals = [], rails = []) {
   const props = [];
   let trees = 0;
   let lamps = 0;
@@ -729,6 +729,34 @@ function placeProps(buildings, roads, land, sampleHeight, signals = []) {
           });
         }
         nextPier += spacing;
+      }
+      walked += len;
+    }
+  }
+
+  // Elevated metro (lines 3/4, 16, the maglev) stands on a row of columns.
+  for (const rail of rails) {
+    if (!rail.bridge) continue;
+    let walked = 0;
+    let nextPier = 12;
+    for (let i = 1; i < rail.points.length; i++) {
+      const a = rail.points[i - 1];
+      const b = rail.points[i];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.5) continue;
+      while (nextPier < walked + len) {
+        const t = (nextPier - walked) / len;
+        const x = a[0] + (b[0] - a[0]) * t;
+        const z = a[1] + (b[1] - a[1]) * t;
+        const deck = rail.y[i - 1] + (rail.y[i] - rail.y[i - 1]) * t - 1.1;
+        const clearance = deck - sampleHeight(x, z);
+        if (clearance > 2.2 && !blocked(x, z)) {
+          props.push({
+            kind: PROP.PIER, variant: 0, x, y: sampleHeight(x, z), z,
+            rot: Math.atan2(b[0] - a[0], b[1] - a[1]), scale: 0.6, extra: clearance,
+          });
+        }
+        nextPier += 30;
       }
       walked += len;
     }
@@ -1025,20 +1053,18 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
 
   const graph = buildRoadGraph(draped, parsed.signals);
   const railPieces = [];
+  // The metro in the core runs underground. Drawing its tunnels on the
+  // surface laid black track (blue-lit at night) across streets and roofs and
+  // ran trains down the middle of roads, so only surface and elevated track
+  // is kept.
   for (const rail of parsed.rails) {
+    if (rail.tunnel) continue;
     for (const part of clipPolyline(rail.points, areaRect)) {
       const points = resamplePolyline(part, 18);
       if (polylineLength(points) < 30) continue;
       const y = points.map(([x, z]) => {
         const ground = sampleDeck(x, z);
         if (rail.bridge) return ground + 7;
-        if (rail.tunnel) {
-          // Under the river the tunnel is not drawn on the water: it drops
-          // below the surface, and the trains with it, until the far bank.
-          const bed = sampleHeight(x, z);
-          if (waterLevel != null && bed < waterLevel + 0.4) return waterLevel - 4;
-          return ground + 0.5;
-        }
         return ground + 0.35;
       });
       railPieces.push({ ...rail, points, y });
@@ -1065,7 +1091,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   }
   const keptBuildings = parsed.buildings.filter((building) => !hiddenByLandmark(building, landmarks));
   const bridges = collectBridges(elements, proj, sampleDeck);
-  const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, parsed.signals);
+  const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, parsed.signals, rails);
 
   const buckets = createBuckets();
   for (const building of keptBuildings) {
@@ -1148,7 +1174,13 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     appendStrip(buckets, mark.points, mark.y, mark.width / 2, ROAD.CROSSWALK, 0, areaRect);
   }
   for (const line of rails) {
-    appendStrip(buckets, line.points, line.y, 1.7, ROAD.RAIL, line.tunnel ? 2 : 0, areaRect);
+    appendStrip(buckets, line.points, line.y, 1.7, ROAD.RAIL, 0, areaRect);
+    if (line.bridge) {
+      // A concrete trough under the track, so the viaduct is not a sheet.
+      const deck = line.y.map((y) => y - 1.1);
+      appendStrip(buckets, line.points, deck, 2.1, ROAD.MOTORWAY, 1, areaRect);
+      appendSkirt(buckets, line.points, line.y.map((y) => y + 0.4), 2.1, 1.5, areaRect);
+    }
   }
   for (const prop of props) {
     if (prop.x < areaRect.minX || prop.x > areaRect.maxX || prop.z < areaRect.minZ || prop.z > areaRect.maxZ) continue;
