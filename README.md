@@ -71,7 +71,7 @@ npm run dev
 - WASD 或方向键移动观察目标。
 - 滑杆改时刻，或按「夜晚」/ 键盘 `N` 在日夜之间切换。
 - 点一栋建筑可以看名称、用途和大致高度。
-- 「俯瞰 / 外滩 / 陆家嘴」是三个固定机位。地址栏也可以直接指定：`?view=overview`、`?view=bund`、`?view=lujiazui`，以及 `?time=21` 或 `?night=1`。`?sky=dusk` 固定傍晚的暖霾，`?sky=clear` 保持晴空。`?pearl=red|magenta|blue|purple|gold|green|rainbow|gradient|wave|spin|alternate` 把明珠夜景灯光钉在一种配色或图案上，方便截图；不写则按时刻循环。
+- 「俯瞰 / 外滩 / 陆家嘴」是三个固定机位。地址栏也可以直接指定：`?view=overview`、`?view=bund`、`?view=lujiazui`、`?view=bundmorning`（从陆家嘴岸看外滩，时钟同时拨到 8:30：外滩朝东，下午整排楼都在背光里），以及 `?time=21` 或 `?night=1`。晚上 20:00–21:30 陆家嘴沿江高楼跟着明珠的颜色一起做灯光秀（从明珠向外一圈圈扩散，立面上有上升的亮带），`?show=1` 任何时刻都开、`?show=0` 关闭。`?sky=dusk` 固定傍晚的暖霾，`?sky=clear` 保持晴空。`?pearl=red|magenta|blue|purple|gold|green|rainbow|gradient|wave|spin|alternate` 把明珠夜景灯光钉在一种配色或图案上，方便截图；不写则按时刻循环。
 - 任意机位：`?cam=x,y,z&look=x,y,z`（局部米制坐标，X 向东、Y 向上、Z 向南），方便截图和多角度录屏复现同一个画面。
 - 画质开关：`?ao=0` 关闭环境光遮蔽，`?mirror=0` 关闭江面实时倒影（这两项最耗 GPU），`?clouds=0.5` 打开程序化云层，`?photo=0` 关闭照片纹理。
 

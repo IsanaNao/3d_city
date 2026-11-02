@@ -433,6 +433,26 @@ async function boot() {
   const presets = (city.manifest.presets?.length ? city.manifest.presets : presetsFor(city.manifest.bounds).map(([id, name, position, target]) => ({
     id, name, position, target,
   })));
+  // The Bund faces east, so it is in its own shadow all afternoon; films shoot
+  // it in the morning from the Lujiazui bank. This view sets the clock too.
+  const customs = city.manifest.landmarks?.find((item) => item.id === 'customs');
+  if (customs) {
+    presets.push({
+      id: 'bundmorning',
+      name: '外滩清晨',
+      position: [customs.x + 540, 24, customs.z - 100],
+      target: [customs.x - 20, customs.y + 20, customs.z - 190],
+      hour: 8.5,
+    });
+  }
+  const applyPreset = (preset) => {
+    flyTo(preset.position, preset.target);
+    if (preset.hour != null) {
+      hour = preset.hour;
+      timeInput.value = String(hour);
+      applySun();
+    }
+  };
   const wanted = params.get('view');
   const initial = presets.find((item) => item.id === wanted) || presets[0] || city.manifest.view;
   const triple = (key) => {
@@ -441,12 +461,16 @@ async function boot() {
   };
   const cam = triple('cam');
   if (cam) flyTo(cam, triple('look') || initial.target);
-  else if (initial?.position) flyTo(initial.position, initial.target);
+  else if (initial?.position) {
+    flyTo(initial.position, initial.target);
+    // An explicit ?time= wins over the view's own hour.
+    if (initial.hour != null && !params.has('time') && !params.has('night')) applyPreset(initial);
+  }
   for (const preset of presets) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = preset.name;
-    button.addEventListener('click', () => flyTo(preset.position, preset.target));
+    button.addEventListener('click', () => applyPreset(preset));
     presetHost.appendChild(button);
   }
 
