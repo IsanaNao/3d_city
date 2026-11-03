@@ -992,23 +992,30 @@ export function createWaterMaterial() {
           // so this uv is the mirrored camera's picture of the point.
           vec4 mc = uMirrorMatrix * vec4(vWorld, 1.0);
           vec2 uv = mc.xy / max(mc.w, 1e-4);
-          // The mirrored camera already holds the towers. Two gentle lifts,
-          // not painted columns: the Bund water is west of x=-900 and its
-          // fronts sit just above the projected band; the Pearl is the near
-          // tower on the other bank, higher in the same picture.
-          float onBund = 1.0 - smoothstep(-980.0, -860.0, vWorld.x);
-          float side = smoothstep(0.72, 0.90, uv.x);
-          // More lift where the sample is still down on the dark quay, so the
-          // floodlit wall covers the Bund reach instead of one fringe.
-          float low = smoothstep(0.33, 0.43, uv.y);
-          // These lifts are tuned for an eye near the water; from a drone
-          // height they shift the wrong buildings into the river.
+          // The plain planar reflection lines up on its own. At night the
+          // ripples stretch each light into a column towards the viewer: a
+          // few taps step back towards the buildings in the mirror picture,
+          // and the brightest of them keeps the lit windows from greying out.
+          // From a drone the streaks would smear whole blocks, so they ease off.
           float lowEye = 1.0 - smoothstep(120.0, 420.0, cameraPosition.y - vWorld.y);
-          uv.y -= uDark * lowEye * (onBund * (0.045 + 0.04 * low) + side * 0.105);
           uv += vec2(n.x * mix(0.006, 0.012, uDark), n.z * mix(0.012, 0.028, uDark));
           float edge = max(max(-uv.x, uv.x - 1.0), max(-uv.y, uv.y - 1.0));
           float outside = mc.w < 0.0 ? 1.0 : smoothstep(-0.02, 0.08, edge);
           seen = texture2D(uMirror, clamp(uv, 0.002, 0.998)).rgb;
+          float streak = 0.011 * uDark * lowEye;
+          if (streak > 0.0005) {
+            vec3 sum = seen;
+            vec3 peak = seen;
+            float wsum = 1.0;
+            for (int i = 1; i < 6; i++) {
+              float w = 1.0 - float(i) / 6.0;
+              vec3 tap = texture2D(uMirror, clamp(uv - vec2(0.0, streak * float(i)), 0.002, 0.998)).rgb;
+              sum += tap * w;
+              wsum += w;
+              peak = max(peak, tap * (0.55 + 0.45 * w));
+            }
+            seen = mix(sum / wsum, peak, 0.45);
+          }
           thing = 1.0 - outside;
         }
         float cover = mix(fresnel * 0.82, 0.4 + 0.48 * fresnel, uDark);

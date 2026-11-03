@@ -13,9 +13,6 @@ export const WATER_LAYER = 1;
 // Ground, roads and street furniture: drawn in the view, left out of the
 // mirror, where they would sit below the water line or be a pixel wide.
 export const DETAIL_LAYER = 3;
-// Night keeps the view's horizontal field and opens the vertical one so the
-// mirrored camera holds each tower from the waterline to its crown.
-const NIGHT_Y_FOV = 118;
 
 const _rot = new THREE.Matrix4();
 const _up = new THREE.Vector3(0, 1, 0);
@@ -69,14 +66,6 @@ export class WaterMirror {
     cam.aspect = camera.aspect;
     cam.fov = camera.fov;
     cam.updateProjectionMatrix();
-    const night = cityUniforms.uDark.value > 0.5;
-    if (night) {
-      // Only for an eye near the water. From a drone the wide mirror view
-      // drops towers into the wrong part of the river, so it eases back.
-      const high = THREE.MathUtils.smoothstep(_pos.y - y, 120, 420);
-      const fov = THREE.MathUtils.lerp(NIGHT_Y_FOV, camera.fov, high);
-      cam.projectionMatrix.elements[5] = 1 / Math.tan(THREE.MathUtils.degToRad(fov) * 0.5);
-    }
     cam.updateMatrixWorld();
 
     // Bias is folded in before anything else, matching Reflector. The clip
