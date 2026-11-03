@@ -604,7 +604,13 @@ const FACADE_MAIN = /* glsl */`
     // Rings ripple out from the Pearl across the Lujiazui peninsula, so only
     // part of the skyline is lit at a time; the north bank is not part of it.
     vec2 fromPearl = vWorld.xz - vec2(-242.0, -321.0);
-    float onPeninsula = 1.0 - smoothstep(1300.0, 1500.0, length(vWorld.xz - vec2(250.0, 60.0)));
+    // The Lujiazui bend: within about 1.1 km of the bend's middle, plus the
+    // inland Pudong lobe east of it. A plain circle reached over the river
+    // and lit towers by Yuyuan and on the North Bund.
+    float inBend = 1.0 - smoothstep(1050.0, 1150.0, length(vWorld.xz - vec2(100.0, 0.0)));
+    float inland = step(350.0, vWorld.x) * step(-700.0, vWorld.z)
+      * (1.0 - smoothstep(1300.0, 1500.0, length(vWorld.xz - vec2(250.0, 60.0))));
+    float onPeninsula = max(inBend, inland);
     if (uLightShow > 0.001 && height > 90.0 && vWorld.x > -950.0 && onPeninsula > 0.0) {
       float sweep = pow(0.5 + 0.5 * sin(length(fromPearl) * 0.009 - uTime * 0.7), 3.0);
       float climb = fract(v / max(height, 1.0) * 1.4 - uTime * 0.16 + fract(sf * 3.7) * 0.3);
@@ -678,7 +684,7 @@ function patchFacade(shader) {
 export function createBuildingMaterial() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   material.onBeforeCompile = patchFacade;
-  material.customProgramCacheKey = () => 'sh-facade-31';
+  material.customProgramCacheKey = () => 'sh-facade-32';
   return material;
 }
 
