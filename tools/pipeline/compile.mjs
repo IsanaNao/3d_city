@@ -963,7 +963,7 @@ export function settleGround(grid, rings) {
   return { ...grid, heights: out };
 }
 
-function cameraPresets(buildings, bounds) {
+function cameraPresets(buildings, bounds, landmarks = []) {
   let focus = null;
   for (const building of buildings) {
     const h = building.topY - building.baseY;
@@ -977,6 +977,21 @@ function cameraPresets(buildings, bounds) {
     };
   }
   const span = Math.max(bounds.maxX - bounds.minX, 480);
+  // 外滩 is the view from the Bund across to Lujiazui. Placed off the
+  // tallest tower alone it stood 460 m west of it, still in Pudong.
+  const at = (id) => landmarks.find((item) => item.id === id);
+  const customs = at('customs');
+  const pearl = at('pearl');
+  const tower = at('shanghai');
+  const bund = customs && pearl && tower
+    ? {
+      position: [customs.x + 80, 40, customs.z - 40],
+      target: [(pearl.x + tower.x) / 2 - 60, 150, (pearl.z + tower.z) / 2 - 60],
+    }
+    : {
+      position: [focus.x - 460, 130, focus.z + 150],
+      target: [focus.x, Math.min(120, focus.h * 0.18), focus.z],
+    };
   return [
     {
       id: 'overview',
@@ -987,8 +1002,7 @@ function cameraPresets(buildings, bounds) {
     {
       id: 'bund',
       name: '外滩',
-      position: [focus.x - 460, 130, focus.z + 150],
-      target: [focus.x, Math.min(120, focus.h * 0.18), focus.z],
+      ...bund,
     },
     {
       id: 'lujiazui',
@@ -1207,7 +1221,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     });
   }
 
-  const presets = cameraPresets(parsed.buildings, bounds);
+  const presets = cameraPresets(parsed.buildings, bounds, landmarks);
   const manifest = {
     id: area.id,
     name: area.name,
