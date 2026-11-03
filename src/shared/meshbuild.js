@@ -139,6 +139,215 @@ function addShapedRoof(acc, ring, y, height, shape, color, a) {
   }
 }
 
+// Wall marker for the eave light tubes and lanterns of the classical roofs:
+// the facade shader lights them in their vertex colour at night.
+const LIGHT_WALL = [0, -2];
+const TILE_GREY = [0.4, 0.41, 0.43];
+const EAVE_GOLD = [1.0, 0.7, 0.3];
+const LANTERN_RED = [1.0, 0.12, 0.05];
+
+// The footprint's smallest enclosing rectangle: centre, long axis, half sizes.
+function footprintRect(pts) {
+  let best = null;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len < 0.5) continue;
+    const ux = (b[0] - a[0]) / len;
+    const uz = (b[1] - a[1]) / len;
+    let u0 = Infinity; let u1 = -Infinity; let v0 = Infinity; let v1 = -Infinity;
+    for (const p of pts) {
+      const u = p[0] * ux + p[1] * uz;
+      const v = -p[0] * uz + p[1] * ux;
+      if (u < u0) u0 = u;
+      if (u > u1) u1 = u;
+      if (v < v0) v0 = v;
+      if (v > v1) v1 = v;
+    }
+    const area = (u1 - u0) * (v1 - v0);
+    if (!best || area < best.area) best = { area, ux, uz, u0, u1, v0, v1 };
+  }
+  if (!best) return null;
+  let { ux, uz } = best;
+  let hl = (best.u1 - best.u0) / 2;
+  let hw = (best.v1 - best.v0) / 2;
+  const cu = (best.u0 + best.u1) / 2;
+  const cv = (best.v0 + best.v1) / 2;
+  const cx = cu * ux - cv * uz;
+  const cz = cu * uz + cv * ux;
+  if (hw > hl) {
+    [hl, hw] = [hw, hl];
+    [ux, uz] = [-uz, ux];
+  }
+  return { cx, cz, ux, uz, hl, hw };
+}
+
+// A quad facing n: the winding is flipped if the corners run the other way.
+function pushQuadRaw(acc, p0, p1, p2, p3, n, color, a, wall) {
+  const ux = p1[0] - p0[0]; const uy = p1[1] - p0[1]; const uz = p1[2] - p0[2];
+  const vx = p2[0] - p0[0]; const vy = p2[1] - p0[1]; const vz = p2[2] - p0[2];
+  const dot = (uy * vz - uz * vy) * n[0] + (uz * vx - ux * vz) * n[1] + (ux * vy - uy * vx) * n[2];
+  const order = dot >= 0 ? [p0, p1, p2, p0, p2, p3] : [p0, p2, p1, p0, p3, p2];
+  for (const p of order) pushVert(acc, p[0], p[1], p[2], n[0], n[1], n[2], color, a, wall);
+}
+
+// A box turned to the rectangle's axes, centred at (u, v) in its frame.
+function addTurnedBox(acc, r, u, v, hu, hv, y0, y1, color, a, wall = ROOF_WALL) {
+  const at = (du, dv, y) => [r.cx + r.ux * (u + du) - r.uz * (v + dv), y, r.cz + r.uz * (u + du) + r.ux * (v + dv)];
+  const sides = [
+    [[-hu, -hv], [hu, -hv], [r.uz, -r.ux]],
+    [[hu, -hv], [hu, hv], [r.ux, r.uz]],
+    [[hu, hv], [-hu, hv], [-r.uz, r.ux]],
+    [[-hu, hv], [-hu, -hv], [-r.ux, -r.uz]],
+  ];
+  for (const [p, q, n] of sides) {
+    pushQuadRaw(acc, at(p[0], p[1], y0), at(q[0], q[1], y0), at(q[0], q[1], y1), at(p[0], p[1], y1), [n[0], 0, n[1]], color, a, wall);
+  }
+  pushQuadRaw(acc, at(-hu, -hv, y1), at(hu, -hv, y1), at(hu, hv, y1), at(-hu, hv, y1), [0, 1, 0], color, a, wall);
+}
+
+// One flared roof skin over the rectangle: eave half sizes (le, we), ridge
+// half length rl, rise h above y, corners turned up by lift. Rows run from
+// eave to ridge on a concave curve, as on the halls of Yuyuan. With lights,
+// a gold tube runs along the eave edge for the night.
+function addFlaredSkin(acc, r, y, le, we, rl, h, lift, a, opts = {}) {
+  const T = 5;
+  const world = (u, v, yy) => [r.cx + r.ux * u - r.uz * v, yy, r.cz + r.uz * u + r.ux * v];
+  const edgeLift = (s) => Math.abs(2 * s - 1) ** 4;
+  const pt = (side, s, t) => {
+    let eu;
+    let ev;
+    let ru;
+    if (side === 0 || side === 2) {
+      const sg = side === 0 ? 1 : -1;
+      eu = (-le + 2 * le * s) * sg;
+      ev = we * sg;
+      ru = (-rl + 2 * rl * s) * sg;
+    } else {
+      const sg = side === 1 ? 1 : -1;
+      eu = le * sg;
+      ev = (we - 2 * we * s) * sg;
+      ru = rl * sg;
+    }
+    const u = eu + (ru - eu) * t;
+    const v = ev * (1 - t);
+    return world(u, v, y + h * t ** 1.5 + lift * edgeLift(s) * (1 - t) ** 2);
+  };
+  if (opts.lights) {
+    // The hips light up too, eave corner to ridge end, as the outlines do at Yuyuan.
+    for (const side of [0, 2]) {
+      for (const s0 of [0, 1]) {
+        for (let k = 0; k < T; k++) {
+          const p = pt(side, s0, k / T);
+          const q = pt(side, s0, (k + 1) / T);
+          const dx = q[0] - p[0];
+          const dz = q[2] - p[2];
+          const len = Math.hypot(dx, dz) || 1;
+          const sx = (-dz / len) * 0.08;
+          const sz = (dx / len) * 0.08;
+          pushQuadRaw(acc,
+            [p[0] - sx, p[1] + 0.12, p[2] - sz], [q[0] - sx, q[1] + 0.12, q[2] - sz],
+            [q[0] + sx, q[1] + 0.12, q[2] + sz], [p[0] + sx, p[1] + 0.12, p[2] + sz],
+            [0, 1, 0], EAVE_GOLD, a, LIGHT_WALL);
+        }
+      }
+    }
+  }
+  for (let side = 0; side < 4; side++) {
+    const S = side % 2 === 0 ? 8 : 5;
+    for (let i = 0; i < S; i++) {
+      for (let k = 0; k < T; k++) {
+        const p00 = pt(side, i / S, k / T);
+        const p10 = pt(side, (i + 1) / S, k / T);
+        const p01 = pt(side, i / S, (k + 1) / T);
+        const p11 = pt(side, (i + 1) / S, (k + 1) / T);
+        pushTri(acc, p00, p10, p11, TILE_GREY, a);
+        pushTri(acc, p00, p11, p01, TILE_GREY, a);
+      }
+      // Underside of the eave, back to the wall line: dark rafters.
+      const e0 = pt(side, i / S, 0);
+      const e1 = pt(side, (i + 1) / S, 0);
+      const w0 = [r.cx + (e0[0] - r.cx) * opts.inner, y, r.cz + (e0[2] - r.cz) * opts.inner];
+      const w1 = [r.cx + (e1[0] - r.cx) * opts.inner, y, r.cz + (e1[2] - r.cz) * opts.inner];
+      pushQuadRaw(acc, e0, w0, w1, e1, [0, -1, 0], TILE_GREY, a, ROOF_WALL);
+      if (opts.lights) {
+        const nx = (e0[0] + e1[0]) / 2 - r.cx;
+        const nz = (e0[2] + e1[2]) / 2 - r.cz;
+        const nl = Math.hypot(nx, nz) || 1;
+        pushQuadRaw(acc,
+          [e0[0], e0[1] - 0.16, e0[2]], [e1[0], e1[1] - 0.16, e1[2]],
+          [e1[0], e1[1] + 0.02, e1[2]], [e0[0], e0[1] + 0.02, e0[2]],
+          [nx / nl, 0, nz / nl], EAVE_GOLD, a, LIGHT_WALL);
+      }
+    }
+  }
+}
+
+// Red lanterns hung under the long eaves, about four metres apart.
+function addLanterns(acc, r, y, le, we, a) {
+  const n = Math.max(1, Math.floor((le * 2) / 4.2));
+  for (const v of [we, -we]) {
+    for (let i = 0; i <= n; i++) {
+      const u = -le + (2 * le * i) / n;
+      addTurnedBox(acc, r, u, v, 0.22, 0.22, y - 1.25, y - 0.6, LANTERN_RED, a, LIGHT_WALL);
+    }
+  }
+}
+
+function addHallRoof(acc, r, y, height, a, flair = 1) {
+  const o = Math.min(1.6, Math.max(0.6, 0.35 + r.hw * 0.16)) * flair;
+  const le = r.hl + o;
+  const we = r.hw + o;
+  const rl = Math.max(le * 0.15, le - we * 0.75);
+  const lift = Math.min(1.5, Math.max(0.35, r.hw * 0.17)) * flair * flair;
+  addFlaredSkin(acc, r, y, le, we, rl, height, lift, a, { inner: r.hw / we, lights: true });
+  const top = y + height;
+  addTurnedBox(acc, r, 0, 0, rl + 0.15, 0.22, top - 0.1, top + 0.45, TILE_GREY, a);
+  addTurnedBox(acc, r, 0, 0, rl + 0.15, 0.24, top + 0.3, top + 0.42, EAVE_GOLD, a, LIGHT_WALL);
+  // Ridge ends turn up a little, not as posts.
+  for (const sg of [-1, 1]) addTurnedBox(acc, r, sg * (rl + 0.05), 0, 0.2, 0.13, top + 0.3, top + 0.75 + height * 0.04, TILE_GREY, a);
+  addLanterns(acc, r, y, r.hl + o * 0.4, r.hw + o * 0.4, a);
+}
+
+// Grey-tile hip roof with flared eaves, a ridge with raised ends, and a
+// skirt roof at each floor below it, for the halls and shophouses of Yuyuan.
+// flair > 1: a pavilion (亭) with deeper, sharper eaves, like the teahouse.
+function addChineseRoof(acc, ring, y, height, a, storeys = 1, baseY = y - 4, flair = 1) {
+  const pts = pairsOf(ring);
+  if (pts.length < 3) return;
+  const r = footprintRect(pts);
+  if (!r) return;
+  // A big block is roofed as a cluster of halls, about 14 by 16 m each,
+  // the way the bazaar's malls are, not under one giant hip.
+  const nu = Math.max(1, Math.round((r.hl * 2) / 14));
+  const nv = Math.max(1, Math.round((r.hw * 2) / 16));
+  for (let i = 0; i < nu; i++) {
+    for (let j = 0; j < nv; j++) {
+      const du = -r.hl + (r.hl * 2 * (i + 0.5)) / nu;
+      const dv = -r.hw + (r.hw * 2 * (j + 0.5)) / nv;
+      let cell = {
+        cx: r.cx + r.ux * du - r.uz * dv,
+        cz: r.cz + r.uz * du + r.ux * dv,
+        ux: r.ux, uz: r.uz, hl: r.hl / nu, hw: r.hw / nv,
+      };
+      if (cell.hw > cell.hl) cell = { ...cell, ux: -r.uz, uz: r.ux, hl: cell.hw, hw: cell.hl };
+      const rise = nu * nv > 1 ? Math.min(height, Math.max(2.2, cell.hw * 0.55)) : height;
+      addHallRoof(acc, cell, y, rise, a, flair);
+    }
+  }
+  const o = Math.min(1.6, Math.max(0.6, 0.35 + r.hw * 0.16)) * flair;
+  const lift = Math.min(1.5, Math.max(0.35, r.hw * 0.17)) * flair * flair;
+  const floors = Math.max(1, Math.min(6, storeys));
+  const floorH = (y - baseY) / floors;
+  for (let k = 1; k < floors; k++) {
+    const so = o * 0.75;
+    addFlaredSkin(acc, r, baseY + k * floorH - 0.2, r.hl + so, r.hw + so, r.hl + 0.01, 0.7, lift * 0.6, a, {
+      inner: r.hw / (r.hw + so), lights: true,
+    });
+  }
+}
+
 function edgeNormal(p, q) {
   const dx = q[0] - p[0];
   const dz = q[1] - p[1];
@@ -595,8 +804,9 @@ export function buildBuildingGeometry(buildings) {
   const acc = createAcc();
   const prepared = buildings.map((building, index) => {
     const rings = building.rings || [];
-    const shaped = building.roofShape && building.roofHeight > 0 && rings.length === 1 && !hasCutEdge(rings[0]);
-    const wallTop = shaped ? Math.max(building.baseY + 1, building.topY - building.roofHeight) : building.topY;
+    const chinese = building.roofShape === ROOF.CHINESE && building.roofHeight > 0;
+    const shaped = !chinese && building.roofShape && building.roofHeight > 0 && rings.length === 1 && !hasCutEdge(rings[0]);
+    const wallTop = shaped || chinese ? Math.max(building.baseY + 1, building.topY - building.roofHeight) : building.topY;
     const walls = [];
     for (const ring of rings) walls.push(...ringWalls(ring, index, building.baseY, wallTop));
     return { building, index, rings, shaped, wallTop, walls };
@@ -652,7 +862,12 @@ export function buildBuildingGeometry(buildings) {
       }
       emitWall(acc, w, covers, color, attrs);
     }
-    if (shaped) {
+    if (building.roofShape === ROOF.CHINESE && rings.length) {
+      // Tile-clipped pieces get their own roof too; Yuyuan straddles a tile edge.
+      addRoof(acc, rings, wallTop, color, attrs, true);
+      addChineseRoof(acc, rings[0], wallTop, Math.max(1.2, building.topY - wallTop), attrs, building.storeys || 1, building.baseY,
+        /亭/.test(building.name || '') ? 1.45 : 1);
+    } else if (shaped) {
       addShapedRoof(acc, rings[0], wallTop, building.topY - wallTop, building.roofShape, building.roofColor != null ? unpack(building.roofColor) : color, attrs);
     } else {
       // A tagged roof:colour wins over the wall tone (green tin, red tile).

@@ -8,6 +8,8 @@ export const KIND = {
   INDUSTRIAL: 4,
   LANDMARK: 5,
   HISTORIC: 6,
+  // Ming-Qing style: Yuyuan, its bazaar and the City God Temple.
+  CLASSICAL: 7,
 };
 
 export const LAND = {
@@ -56,6 +58,8 @@ export const ROOF = {
   DOME: 1,
   PYRAMID: 2,
   ONION: 3,
+  // Grey-tile hip roof with flared, upturned eaves.
+  CHINESE: 4,
 };
 
 export const KIND_NAME = {
@@ -66,4 +70,5 @@ export const KIND_NAME = {
   [KIND.INDUSTRIAL]: '厂房',
   [KIND.LANDMARK]: '地标',
   [KIND.HISTORIC]: '历史建筑',
+  [KIND.CLASSICAL]: '传统建筑',
 };

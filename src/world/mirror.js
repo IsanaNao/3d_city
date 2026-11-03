@@ -29,8 +29,10 @@ const _bias = new THREE.Matrix4().set(
 const _projView = new THREE.Matrix4();
 
 export class WaterMirror {
-  constructor(renderer) {
+  // uniforms: where the picture goes; the river's by default, or a pond's.
+  constructor(renderer, uniforms = cityUniforms) {
     this.renderer = renderer;
+    this.u = uniforms;
     this.target = new THREE.WebGLRenderTarget(4, 4, {
       type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
@@ -41,7 +43,7 @@ export class WaterMirror {
     this.camera.layers.set(0);
     this.blank = new THREE.DataTexture(new Uint8Array(4), 1, 1);
     this.blank.needsUpdate = true;
-    cityUniforms.uMirror.value = this.blank;
+    this.u.uMirror.value = this.blank;
     this.size = new THREE.Vector2();
     this.clear = new THREE.Color(0, 0, 0);
     this.enabled = true;
@@ -50,7 +52,7 @@ export class WaterMirror {
 
   // y: the water level, or null when no water is in view.
   update(scene, camera, y) {
-    if (!this.enabled || y == null) { cityUniforms.uMirrorOn.value = 0; return; }
+    if (!this.enabled || y == null) { this.u.uMirrorOn.value = 0; return; }
     const r = this.renderer;
     r.getDrawingBufferSize(this.size).multiplyScalar(this.scale).floor();
     if (this.target.width !== this.size.x || this.target.height !== this.size.y) this.target.setSize(this.size.x, this.size.y);
@@ -71,7 +73,7 @@ export class WaterMirror {
     // Bias is folded in before anything else, matching Reflector. The clip
     // plane does not touch this matrix, so the sample has no oblique seam.
     _projView.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    cityUniforms.uMirrorMatrix.value.multiplyMatrices(_bias, _projView);
+    this.u.uMirrorMatrix.value.multiplyMatrices(_bias, _projView);
 
     const state = {
       target: r.getRenderTarget(),
@@ -80,8 +82,8 @@ export class WaterMirror {
       alpha: r.getClearAlpha(),
       planes: r.clippingPlanes,
     };
-    cityUniforms.uMirror.value = this.blank;
-    cityUniforms.uMirrorOn.value = 0;
+    this.u.uMirror.value = this.blank;
+    this.u.uMirrorOn.value = 0;
     _waterClip.normal.set(0, 1, 0);
     _waterClip.constant = -(y - CLIP);
     r.clippingPlanes = _clipList;
@@ -94,7 +96,7 @@ export class WaterMirror {
     r.setClearColor(state.clear, state.alpha);
     r.shadowMap.autoUpdate = state.shadows;
     r.clippingPlanes = state.planes;
-    cityUniforms.uMirror.value = this.target.texture;
-    cityUniforms.uMirrorOn.value = 1;
+    this.u.uMirror.value = this.target.texture;
+    this.u.uMirrorOn.value = 1;
   }
 }

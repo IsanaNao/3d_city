@@ -16,7 +16,7 @@ import { BinWriter, binReader } from './bin.js';
 //   Outer rings are counter-clockwise with north up. Flag bit 0 means the edge
 //   lies on a shared tile boundary and should not grow a wall.
 // land:
-//   u8 kind | u8 reserved | u16 reserved | u16 nRings
+//   u8 kind | u8 reserved | u16 pond level (cm above -100 m, 0 none) | u16 nRings
 //   ring: u16 n | n * (f32 x, f32 z)
 // road mesh, 7 floats per vertex: x y z across along class flags
 //   then nRoadIdx u32 indices
@@ -97,7 +97,8 @@ export function encodeTile({ tx, tz, buildings = [], land = [], roads = null, pr
   for (const area of land) {
     w.u8(area.kind || 0);
     w.u8(0);
-    w.u16(0);
+    // A pond's own water level in centimetres above -100 m; 0 for none.
+    w.u16(Number.isFinite(area.level) ? Math.max(1, Math.min(65535, Math.round((area.level + 100) * 100))) : 0);
     w.u16(area.rings.length);
     for (const ring of area.rings) writeRing(w, ring, false);
   }
@@ -154,11 +155,11 @@ export function decodeTile(input) {
   for (let i = 0; i < nL; i++) {
     const kind = r.u8();
     r.u8();
-    r.u16();
+    const level = r.u16();
     const rings = [];
     const nRings = r.u16();
     for (let k = 0; k < nRings; k++) rings.push(readRing(r, false));
-    land.push({ kind, rings });
+    land.push(level ? { kind, rings, level: level / 100 - 100 } : { kind, rings });
   }
   const roadVerts = new Float32Array(nRV * 7);
   for (let i = 0; i < roadVerts.length; i++) roadVerts[i] = r.f32();

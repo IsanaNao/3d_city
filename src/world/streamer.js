@@ -5,7 +5,7 @@ import { buildBuildingGeometry, buildLandGeometry } from '../shared/meshbuild.js
 import { decodeTerrain, sampleGrid } from '../shared/terrain.js';
 import { decodeTile } from '../shared/tileformat.js';
 import { KIND_NAME } from '../shared/kinds.js';
-import { createBuildingMaterial, createGroundMaterial, createRoadMaterial, createWaterMaterial } from './materials.js';
+import { createBuildingMaterial, createGroundMaterial, createRoadMaterial, createWaterMaterial, pondMirrorUniforms } from './materials.js';
 import { lampPools, lampScene } from './lamplight.js';
 import { DETAIL_LAYER, WATER_LAYER } from './mirror.js';
 import { createBridges, syncBridgeNight } from './bridges.js';
@@ -269,6 +269,7 @@ export function createStreamer({ scene, getView }) {
   const buildingMat = createBuildingMaterial();
   const roadMat = createRoadMaterial();
   const waterMat = createWaterMaterial();
+  const pondMat = createWaterMaterial(pondMirrorUniforms);
   const groundMat = createGroundMaterial();
   const carpetMat = createGroundMaterial({ carpet: true });
   const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 });
@@ -344,7 +345,28 @@ export function createStreamer({ scene, getView }) {
       group.add(mesh);
       parts.land = mesh;
     }
-    const waterGeo = buildLandGeometry(water, yAt);
+    // Ponds stand at their own level and reflect in their own mirror.
+    const ponds = water.filter((f) => Number.isFinite(f.level));
+    const river = water.filter((f) => !Number.isFinite(f.level));
+    const pondList = [];
+    for (const pond of ponds) {
+      const pondGeo = buildLandGeometry([pond], () => pond.level);
+      if (!pondGeo.position.length) continue;
+      const geo = new THREE.BufferGeometry();
+      setAttr(geo, 'position', pondGeo.position, 3);
+      setAttr(geo, 'normal', pondGeo.normal, 3);
+      const mesh = new THREE.Mesh(geo, pondMat);
+      mesh.layers.set(WATER_LAYER);
+      group.add(mesh);
+      const pts = pond.rings[0].points;
+      let sx = 0;
+      let sz = 0;
+      for (let i = 0; i < pts.length; i += 2) { sx += pts[i]; sz += pts[i + 1]; }
+      const n = Math.max(1, pts.length / 2);
+      pondList.push({ x: sx / n, z: sz / n, level: pond.level });
+    }
+    group.userData.ponds = pondList;
+    const waterGeo = buildLandGeometry(river, yAt);
     if (waterGeo.position.length) {
       const geo = new THREE.BufferGeometry();
       setAttr(geo, 'position', waterGeo.position, 3);
@@ -549,6 +571,18 @@ export function createStreamer({ scene, getView }) {
       for (const key of loaded.keys()) if (!want.has(key)) unload(key);
       for (const key of want) loadTile(key);
       clusters.update(camera.position);
+    },
+    // The level of the nearest pond within `range` of (x, z), or null.
+    nearestPond(x, z, range = 600) {
+      let best = null;
+      let bestD = range;
+      for (const group of loaded.values()) {
+        for (const pond of group.userData.ponds || []) {
+          const d = Math.hypot(pond.x - x, pond.z - z);
+          if (d < bestD) { bestD = d; best = pond.level; }
+        }
+      }
+      return best;
     },
     heightAt(x, z) {
       return grid ? sampleGrid(grid, x, z) : 0;

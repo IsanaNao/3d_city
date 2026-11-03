@@ -7,7 +7,7 @@ import { boatPose, createBoats, createPromenade, personPose, shopStreetLanes, st
 import { CAR_STRIDE, PERSON_STRIDE } from './sim/poses.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
 import { yawFromHeading } from './sim/path.js';
-import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/materials.js';
+import { cityUniforms, createSkyMaterial, makeSignAtlas, pondMirrorUniforms } from './world/materials.js';
 import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
 import { LampLight } from './world/lamplight.js';
@@ -73,6 +73,9 @@ const post = createPost(renderer, scene, camera, { ao: params.get('ao') !== '0' 
 const lampLight = new LampLight(renderer);
 const mirror = new WaterMirror(renderer);
 mirror.enabled = params.get('mirror') !== '0';
+// A second mirror for a garden pond near the camera (Yuyuan's lake).
+const pondMirror = new WaterMirror(renderer, pondMirrorUniforms);
+pondMirror.enabled = mirror.enabled;
 let motionHold = 0;
 let motionOn = false;
 let shadowTiles = -1;
@@ -88,6 +91,7 @@ function applyResolution() {
   post.setSize(window.innerWidth, window.innerHeight);
   post.setInteractive(motionOn);
   mirror.scale = motionOn ? 0.5 : 1;
+  pondMirror.scale = motionOn ? 0.5 : 1;
 }
 if (params.has('clouds')) cityUniforms.uCloudCover.value = Number(params.get('clouds')) || 0;
 
@@ -729,8 +733,9 @@ renderer.setAnimationLoop(() => {
   }
   if (!motionOn || (frame & 1) === 0) lampLight.update(controls.target, camera.position, env.night);
   mirror.update(scene, camera, running && streamer.hasWater ? waterLevel : null);
+  pondMirror.update(scene, camera, running ? streamer.nearestPond(camera.position.x, camera.position.z) : null);
   post.render(dt);
   frame += 1;
 });
 
-window.__app = { scene, camera, controls, renderer, env, post, streamer, lampLight, mirror, cityUniforms, flyTo, packStrollers: () => strollerMesh && packStrollers() };
+window.__app = { scene, camera, controls, renderer, env, post, streamer, lampLight, mirror, pondMirror, cityUniforms, flyTo, packStrollers: () => strollerMesh && packStrollers() };

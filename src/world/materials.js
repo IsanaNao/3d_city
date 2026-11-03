@@ -183,6 +183,7 @@ const FACADE_MAIN = /* glsl */`
   float namedNight = floor(wallFlag * 0.5 + 0.01);
   bool glassy = mod(wallFlag, 2.0) > 0.5 || kind > 4.5 && kind < 5.5;
   vec3 wall = pow(diffuseColor.rgb, vec3(2.2));
+  vec3 rawCol = wall;
   vec2 st = isRoof ? vWorld.xz : vec2(vWall.x, vWorld.y);
     wall *= 0.9 + 0.2 * vnoise(st * 0.11 + seed * 0.37);
     wall *= 0.95 + 0.1 * vnoise(st * vec2(1.7, 3.1) + seed);
@@ -268,9 +269,59 @@ const FACADE_MAIN = /* glsl */`
       gMetal = 0.58;
     }
   }
+  // Yuyuan's Ming-Qing buildings (kind 7): white plaster between red-brown
+  // posts, lattice windows, lattice shopfronts on the ground floor, grey
+  // tile roofs. The eave tubes and lanterns (wall marker -2) light up in
+  // their own colour at night, as on the bazaar's evening outline.
+  bool classical = kind > 6.5;
+  if (classical) {
+    if (vWall.y < -1.5) {
+      // By day the tubes are dark fittings on the tile; lanterns stay red.
+      bool lantern = rawCol.g < 0.05;
+      wall = lantern ? rawCol * 0.45 : vec3(0.06, 0.06, 0.065);
+      gEmissive += rawCol * uNight * 2.4;
+      gRough = 0.5;
+    } else if (isRoof) {
+      vec2 across = normalize(vec2(-gN.z, gN.x) + vec2(1e-4, 0.0));
+      float rib = smoothstep(0.16, 0.32, abs(fract(dot(vWorld.xz, across) / 0.34) - 0.5));
+      wall = rawCol * mix(0.55, 1.05, rib) * (0.88 + 0.24 * vnoise(vWorld.xz * 0.35 + seed));
+      if (gN.y < -0.5) wall = vec3(0.13, 0.05, 0.03);
+      gRough = 0.78;
+    } else {
+      float fh = 3.6;
+      float row = floor(v / fh);
+      float fy = fract(v / fh);
+      float bay = 3.4;
+      float bayId = floor(vWall.x / bay);
+      float fx = fract(vWall.x / bay);
+      float post = 1.0 - step(0.06, fx) * step(fx, 0.94);
+      float beam = step(0.86, fy) + (1.0 - step(0.05, fy));
+      vec3 plaster = rawCol * (0.92 + 0.12 * vnoise(st * 0.4 + seed));
+      vec3 timber = vec3(0.22, 0.06, 0.035);
+      vec3 col = plaster;
+      float open = 0.0;
+      float lattice = 0.0;
+      if (row < 0.5) {
+        open = step(0.08, fy) * step(fy, 0.84) * (1.0 - post);
+        vec2 lp = fract(vec2(vWall.x, v) / 0.3);
+        lattice = 1.0 - step(0.14, lp.x) * step(0.14, lp.y);
+        col = mix(vec3(0.36, 0.11, 0.06), vec3(0.07, 0.05, 0.04), open * (1.0 - lattice));
+      } else {
+        open = step(0.3, fy) * step(fy, 0.74) * step(0.2, fx) * step(fx, 0.8);
+        vec2 lp = fract(vec2(vWall.x, v) / 0.24);
+        lattice = 1.0 - step(0.16, lp.x) * step(0.16, lp.y);
+        col = mix(plaster, mix(vec3(0.3, 0.09, 0.05), vec3(0.62, 0.52, 0.38), 1.0 - lattice), open);
+      }
+      col = mix(col, timber, clamp(max(post, beam), 0.0, 1.0));
+      wall = col;
+      float on = step(0.22, hash12(vec2(bayId, row) + seed));
+      gEmissive += vec3(1.0, 0.66, 0.34) * open * (1.0 - lattice) * on * uNight * (row < 0.5 ? 1.8 : 1.0);
+      gRough = 0.82;
+    }
+  }
   diffuseColor.rgb = wall;
 
-  if (!isRoof && v > 0.0 && v < height - 0.6) {
+  if (!classical && !isRoof && v > 0.0 && v < height - 0.6) {
     float floorH = 3.35, pitch = 3.9;
     vec4 r = vec4(0.14, 0.86, 0.3, 0.82);
     float office = 0.0;
@@ -684,7 +735,7 @@ function patchFacade(shader) {
 export function createBuildingMaterial() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   material.onBeforeCompile = patchFacade;
-  material.customProgramCacheKey = () => 'sh-facade-32';
+  material.customProgramCacheKey = () => 'sh-facade-34';
   return material;
 }
 
@@ -936,13 +987,21 @@ export function createRoadMaterial() {
 // ---------------------------------------------------------------- water
 // Calm river water: what is seen of it is mostly what it mirrors, by Fresnel's
 // share. The mirror picture (mirror.js) holds the city drawn upside down.
-export function createWaterMaterial() {
+// Garden ponds stand metres above the river, so they get their own planar
+// mirror; these uniforms stand in for the river's in the pond material.
+export const pondMirrorUniforms = {
+  uMirror: { value: null },
+  uMirrorMatrix: { value: new THREE.Matrix4() },
+  uMirrorOn: { value: 0 },
+};
+
+export function createWaterMaterial(mirror = null) {
   return new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
-    uniforms: cityUniforms,
+    uniforms: mirror ? { ...cityUniforms, ...mirror } : cityUniforms,
     vertexShader: /* glsl */`
       varying vec3 vWorld;
       void main() {
@@ -1013,9 +1072,11 @@ export function createWaterMaterial() {
             vec3 sum = seen;
             vec3 peak = seen;
             float wsum = 1.0;
+            // Dithered per pixel, so thin lines smear instead of repeating as rungs.
+            float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
             for (int i = 1; i < 6; i++) {
               float w = 1.0 - float(i) / 6.0;
-              vec3 tap = texture2D(uMirror, clamp(uv - vec2(0.0, streak * float(i)), 0.002, 0.998)).rgb;
+              vec3 tap = texture2D(uMirror, clamp(uv - vec2(0.0, streak * (float(i) - 1.0 + jit)), 0.002, 0.998)).rgb;
               sum += tap * w;
               wsum += w;
               peak = max(peak, tap * (0.55 + 0.45 * w));
