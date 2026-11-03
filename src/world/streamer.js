@@ -277,6 +277,7 @@ export function createStreamer({ scene, getView }) {
   const headMat = lampHeadMaterial();
   let waterCount = 0;
   let skyline = null;
+  let wetBelow = null;
   const loaded = new Map();
   const loading = new Set();
   const pickables = [];
@@ -331,7 +332,7 @@ export function createStreamer({ scene, getView }) {
     }
     const opaque = tile.land.filter((f) => f.kind !== LAND.WATER);
     const water = tile.land.filter((f) => f.kind === LAND.WATER);
-    const landGeo = stripBankDrape(buildLandGeometry(opaque, yAt), onBank, waterLevel);
+    const landGeo = stripBankDrape(buildLandGeometry(opaque, yAt), onBank, wetBelow ?? waterLevel);
     if (landGeo.position.length) {
       const geo = new THREE.BufferGeometry();
       setAttr(geo, 'position', landGeo.position, 3);
@@ -476,7 +477,10 @@ export function createStreamer({ scene, getView }) {
       signAtlas.current = atlas;
       skyline = createSkyline(city.skyline, (x, z) => tileKey(...tileOf(x, z)));
       if (skyline) scene.add(skyline.mesh);
-      sheet = paintTerrain(terrainSheet(grid, waterLevel, city.manifest.embankments), null);
+      // Cells carved into the channel are painted as river. That follows the
+      // bed: the water surface rides metres above it, over low dry land too.
+      wetBelow = city.manifest.riverBed != null ? city.manifest.riverBed + 1.75 : waterLevel;
+      sheet = paintTerrain(terrainSheet(grid, wetBelow, city.manifest.embankments), null);
       terrainMesh = buildTerrainChunks(sheet, carpetMat);
       scene.add(terrainMesh);
       this.update();

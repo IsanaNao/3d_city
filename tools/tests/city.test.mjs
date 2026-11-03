@@ -249,7 +249,8 @@ test('a sloped river is cut to one bed and the smeared bank is raised', () => {
   heights[2 * cols + 6] = 3;
   const grid = { originX: 0, originZ: 0, step, cols, rows, heights };
   const hydro = carveWater(grid, [{ rings: [[[64, 16], [112, 16], [112, 96], [64, 96]]] }]);
-  assert.ok(hydro.waterLevel < 6);
+  // The surface sits a promenade's height under the bank, not at the DEM's river reading.
+  assert.ok(Math.abs(hydro.bank - hydro.waterLevel - 5.5) < 0.01, `freeboard ${hydro.bank - hydro.waterLevel}`);
   const bed = [];
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {

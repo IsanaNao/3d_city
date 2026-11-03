@@ -493,7 +493,7 @@ async function boot() {
     : [];
   if (bounds && params.get('outskirts') !== '0') {
     scene.add(createOutskirts(outskirtsLayout(bounds, rivers), beyond.position.y));
-    const ribbon = new THREE.Mesh(riverRibbon(rivers, beyond.position.y + 0.6), streamer.carpetMat);
+    const ribbon = new THREE.Mesh(riverRibbon(rivers, waterLevel - 0.05), streamer.carpetMat);
     ribbon.name = 'outskirts-river';
     scene.add(ribbon);
   }

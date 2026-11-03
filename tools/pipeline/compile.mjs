@@ -241,7 +241,10 @@ export function carveWater(grid, waters) {
     if (dist[i] <= 0 || dist[i] > REACH) continue;
     if (grid.heights[i] < Math.min(bank - 2.2, 8.5)) grid.heights[i] = bank;
   }
-  return { waterLevel: bed + 1.75, bank };
+  // The DEM reads the city about ten metres above the river; on the Bund the
+  // promenade is only four to five metres above the water. The surface rides
+  // up to that freeboard, and the channel stays carved below it.
+  return { waterLevel: Math.max(bed + 1.75, bank - 5.5), bank, bed };
 }
 
 // Bund west bank and the Lujiazui shore get a hard wall. Other edges stay as they are.
@@ -1301,6 +1304,8 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     bbox: area.bbox,
     bounds,
     waterLevel,
+    // The carved channel floor; the terrain is painted as river below it + 2 m.
+    riverBed: hydro ? hydro.bed : null,
     terrain: {
       file: 'terrain.bin',
       originX: carved.originX,
