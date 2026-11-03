@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { sunVector, duskHaze, lightShow } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
-import { boatPose, createBoats, createPromenade, personPose, stepBoats, stepCrowd } from './sim/crowd.js';
+import { boatPose, createBoats, createPromenade, personPose, shopStreetLanes, stepBoats, stepCrowd } from './sim/crowd.js';
 import { CAR_STRIDE, PERSON_STRIDE } from './sim/poses.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
 import { yawFromHeading } from './sim/path.js';
@@ -17,7 +17,7 @@ import { createStreamer, loadCity } from './world/streamer.js';
 import { syncBridgeNight } from './world/bridges.js';
 import { promenadeLanes, syncEmbankmentNight } from './world/embankment.js';
 import { loadPhotoTextures } from './world/textures.js';
-import { signMaterial } from './world/props.js';
+import { neonMaterial, signMaterial } from './world/props.js';
 import {
   WAKE_LAYER, carPaint, createBoatFleet, createCruiseFleet, createCarFleet, createPersonFleet, createTrainMesh, pantsPaint, setVehicleMatrix, shirtPaint,
 } from './world/vehicles.js';
@@ -114,6 +114,7 @@ const hazeFog = new THREE.Color(0.86, 0.78, 0.74);
 const keys = new Set();
 const signAtlas = makeSignAtlas();
 const signsMat = signMaterial(signAtlas);
+const neonMat = neonMaterial();
 let hour = Number(params.get('time') ?? 10.5);
 if (params.get('night') === '1' && !params.has('time')) hour = 21;
 let dayOfYear = 172;
@@ -182,6 +183,7 @@ function applySun() {
   syncBridgeNight(night);
   syncEmbankmentNight(night);
   signsMat.emissiveIntensity = 0.15 + night * 0.9;
+  neonMat.emissiveIntensity = 0.3 + night * 2.2;
   if (cars) cars.lampMat.emissiveIntensity = 0.05 + night * 5;
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
   if (cruiseMesh) {
@@ -496,7 +498,10 @@ async function boot() {
     scene.add(ribbon);
   }
 
-  strollers = createPromenade(promenadeLanes(city.manifest.embankments, city.terrain, waterLevel));
+  strollers = createPromenade([
+    ...promenadeLanes(city.manifest.embankments, city.terrain, waterLevel),
+    ...shopStreetLanes(city.manifest.shopStreets, (x, z) => streamer.heightAt(x, z)),
+  ], { count: 3400 });
   if (strollers.people.length) {
     strollerMesh = createPersonFleet(strollers.people.length);
     scene.add(strollerMesh.mesh, strollerMesh.legs, strollerMesh.heads);

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { TILE, boundsFromBbox, makeProjection, tileKey, tileRect } from '../../src/shared/geo.js';
 import { KIND, LAND, PROP, ROAD } from '../../src/shared/kinds.js';
 import { findLandmarks, hiddenByLandmark } from '../../src/shared/landmarks.js';
-import { collectBridges } from './bridges.mjs';
+import { collectBridges, projectWay, wayLength } from './bridges.mjs';
 import { mulberry32 } from '../../src/shared/rng.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
 import { encodeTile } from '../../src/shared/tileformat.js';
@@ -573,7 +573,24 @@ function junctionPoints(roads) {
   return [...count.entries()].filter(([, n]) => n >= 2).map(([key]) => at.get(key));
 }
 
-function placeProps(buildings, roads, land, sampleHeight, signals = [], rails = []) {
+// The shopping streets among the named pedestrian ways (Nanjing Road, the
+// old town by Yuyuan): neon signs hang along them and the evening crowd
+// walks them. Quiet heritage lanes and the riverside belt are left alone.
+const SHOP_STREET = /南京|步行街|城隍庙|豫园|方浜|福佑|七浦/;
+
+export function collectShopStreets(elements, proj) {
+  const out = [];
+  for (const el of elements) {
+    if (el.type !== 'way' || el.tags?.highway !== 'pedestrian' || !SHOP_STREET.test(el.tags.name || '')) continue;
+    if (el.tags.area === 'yes' || el.tags.bridge || el.tags.tunnel) continue;
+    const points = projectWay(el, proj);
+    if (points.length < 2 || wayLength(points) < 60) continue;
+    out.push({ name: el.tags.name, points });
+  }
+  return out;
+}
+
+function placeProps(buildings, roads, land, sampleHeight, signals = [], rails = [], shopStreets = []) {
   const props = [];
   let trees = 0;
   let lamps = 0;
@@ -595,15 +612,16 @@ function placeProps(buildings, roads, land, sampleHeight, signals = [], rails = 
       if (p[1] < minZ) minZ = p[1];
       if (p[1] > maxZ) maxZ = p[1];
     }
-    shells.push({ ring, minX, maxX, minZ, maxZ });
+    shells.push({ ring, minX, maxX, minZ, maxZ, building });
   }
-  const insideBuilding = (px, pz) => {
+  const buildingAt = (px, pz) => {
     for (const shell of shells) {
       if (px < shell.minX || px > shell.maxX || pz < shell.minZ || pz > shell.maxZ) continue;
-      if (pointInPoly(px, pz, shell.ring)) return true;
+      if (pointInPoly(px, pz, shell.ring)) return shell.building;
     }
-    return false;
+    return null;
   };
+  const insideBuilding = (px, pz) => buildingAt(px, pz) !== null;
 
   const treeRoads = [
     ...roads.filter((road) => /中山东/.test(road.name || '')),
@@ -729,6 +747,57 @@ function placeProps(buildings, roads, land, sampleHeight, signals = [], rails = 
           });
         }
         nextPier += spacing;
+      }
+      walked += len;
+    }
+  }
+
+  // Blade signs: every few metres along a shopping street, find the facade
+  // on each side and hang a tall sign off it, edge-on to the street so the
+  // lettering faces people walking along it.
+  let neon = 0;
+  for (const street of shopStreets) {
+    const pts = street.points;
+    let walked = 0;
+    let next = 6;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.5) continue;
+      const dx = (b[0] - a[0]) / len;
+      const dz = (b[1] - a[1]) / len;
+      while (next < walked + len) {
+        const t = next - walked;
+        const x = a[0] + dx * t;
+        const z = a[1] + dz * t;
+        for (const s of [-1, 1]) {
+          const rng = mulberry32(Math.round(x * 7 + z * 13 + s * 5));
+          if (rng() < 0.3) continue;
+          let hit = null;
+          let d = 2;
+          for (; d < 32; d += 0.5) {
+            hit = buildingAt(x - dz * s * d, z + dx * s * d);
+            if (hit) break;
+          }
+          if (!hit) continue;
+          const tall = hit.topY - hit.baseY;
+          if (tall < 9) continue;
+          const h = Math.min(16, Math.max(5, tall - 7)) * (0.7 + rng() * 0.3);
+          const out = d - 1.05;
+          props.push({
+            kind: PROP.NEON,
+            variant: Math.floor(rng() * 16),
+            x: x - dz * s * out,
+            y: hit.baseY + 4.5 + h / 2,
+            z: z + dx * s * out,
+            rot: Math.atan2(dx, dz),
+            scale: 1.7,
+            extra: h,
+          });
+          neon += 1;
+        }
+        next += 9 + (neon % 3) * 2;
       }
       walked += len;
     }
@@ -1110,7 +1179,8 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   }
   const keptBuildings = parsed.buildings.filter((building) => !hiddenByLandmark(building, landmarks));
   const bridges = collectBridges(elements, proj, sampleDeck);
-  const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, parsed.signals, rails);
+  const shopStreets = collectShopStreets(elements, proj);
+  const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, parsed.signals, rails, shopStreets);
 
   const buckets = createBuckets();
   for (const building of keptBuildings) {
@@ -1264,6 +1334,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       id, name, kind, style, towerH, mainSpan, points,
     })),
     embankments,
+    shopStreets: shopStreets.map((street) => ({ name: street.name, points: street.points.map(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10]) })),
     riverCenter: riverCenterline(parsed.land),
     generatedAt: new Date().toISOString(),
     attribution: {

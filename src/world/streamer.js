@@ -16,7 +16,7 @@ import { createClusters } from './clusters.js';
 import { createSkyline } from './outskirts.js';
 import { buildTerrainChunks, repaintTerrain, updateTerrainLod } from './terrainlod.js';
 import {
-  cupolaMesh, instanceProps, lampGeometries, lampHeadMaterial, signMesh, signalGeometry, staticPropMesh, treeGeometry, treeGeometryFar,
+  cupolaMesh, instanceProps, lampGeometries, lampHeadMaterial, neonMesh, signMesh, signalGeometry, staticPropMesh, treeGeometry, treeGeometryFar,
 } from './props.js';
 import { PROP } from '../shared/kinds.js';
 
@@ -366,6 +366,7 @@ export function createStreamer({ scene, getView }) {
     const lights = tile.props.filter((p) => p.kind === PROP.LIGHT);
     const lamps = tile.props.filter((p) => p.kind === PROP.LAMP);
     const signs = tile.props.filter((p) => p.kind === PROP.SIGN);
+    const neons = tile.props.filter((p) => p.kind === PROP.NEON);
     const blocks = tile.props.filter((p) => p.kind === PROP.AC || p.kind === PROP.TANK || p.kind === PROP.PENTHOUSE || p.kind === PROP.PIER);
     const cupolas = tile.props.filter((p) => p.kind === PROP.CUPOLA);
     const tree = instanceProps(PROP.TREE, trees, treeGeometry(), treeMat);
@@ -395,15 +396,17 @@ export function createStreamer({ scene, getView }) {
     group.userData.pools = lampPools(lamps);
     const sign = signMesh(signs, signAtlas.current);
     if (sign) group.add(sign);
+    const neon = neonMesh(neons);
+    if (neon) group.add(neon);
     const blocksMesh = staticPropMesh(blocks);
     if (blocksMesh) group.add(blocksMesh);
     const roofs = cupolaMesh(cupolas);
     if (roofs) group.add(roofs);
     // Street furniture is a few pixels past a kilometre and never reads in
     // the river; it stays out of the mirror and drops out with distance.
-    const props = [tree, treeFar, signals, poles, heads, sign, blocksMesh, roofs].filter(Boolean);
+    const props = [tree, treeFar, signals, poles, heads, sign, neon, blocksMesh, roofs].filter(Boolean);
     for (const mesh of props) mesh.layers.set(DETAIL_LAYER);
-    group.userData.props = [signals, poles, heads, sign, blocksMesh, roofs].filter(Boolean);
+    group.userData.props = [signals, poles, heads, sign, neon, blocksMesh, roofs].filter(Boolean);
     group.userData.cx = (tile.tx + 0.5) * TILE;
     group.userData.cz = (tile.tz + 0.5) * TILE;
     group.userData.near = true;

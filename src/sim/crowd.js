@@ -56,6 +56,29 @@ export function createCrowd(graph, { seed = 11 } = {}) {
 // Strollers on the riverside promenades, walking both ways along the lanes
 // (from promenadeLanes). The Bund deck is the busiest walk in the city, so
 // it gets most of them. Same person shape as the street crowd.
+// Walking lanes down the shopping streets: four lines across the street,
+// on the ground. `weight` makes them busier than the riverside, metre for metre.
+export function shopStreetLanes(streets, heightAt, offsets = [-7, -2.5, 2.5, 7]) {
+  const lanes = [];
+  for (const street of streets || []) {
+    const pts = street.points;
+    if (!pts || pts.length < 2) continue;
+    for (const off of offsets) {
+      const flat = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[Math.max(0, i - 1)];
+        const b = pts[Math.min(pts.length - 1, i + 1)];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        const x = pts[i][0] - ((b[1] - a[1]) / len) * off;
+        const z = pts[i][1] + ((b[0] - a[0]) / len) * off;
+        flat.push(x, heightAt(x, z) + 0.05, z);
+      }
+      lanes.push({ points: flat, weight: 5 });
+    }
+  }
+  return lanes;
+}
+
 export function createPromenade(lanes, { seed = 23, count = 2600 } = {}) {
   const rng = mulberry32(seed);
   const paths = [];
@@ -66,7 +89,7 @@ export function createPromenade(lanes, { seed = 23, count = 2600 } = {}) {
     for (let i = n - 1; i >= 0; i--) back.push(lane.points[i * 3], lane.points[i * 3 + 1], lane.points[i * 3 + 2]);
     for (const flat of [lane.points, back]) {
       const path = pathFromFlat(flat);
-      if (path.length > 30) paths.push({ path, length: path.length, weight: path.length * (lane.bund ? 4 : 1) });
+      if (path.length > 30) paths.push({ path, length: path.length, weight: path.length * (lane.weight ?? (lane.bund ? 4 : 1)) });
     }
   }
   const total = paths.reduce((s, p) => s + p.weight, 0);

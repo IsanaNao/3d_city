@@ -3,7 +3,8 @@ import test from 'node:test';
 import { makeProjection } from '../../src/shared/geo.js';
 import { approachIsGreen, createSim, prepareGraph, stepSim } from '../../src/sim/traffic.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
-import { LAND } from '../../src/shared/kinds.js';
+import { LAND, PROP } from '../../src/shared/kinds.js';
+import { shopStreetLanes } from '../../src/sim/crowd.js';
 import { bankQuays, carveWater, collectEmbankments, compileDataset, settleGround } from '../pipeline/compile.mjs';
 import { liftAlong, parseCity } from '../pipeline/osm.mjs';
 import { clipPolygon, finalizeRing, offsetPolyline, polygonArea, resamplePolyline } from '../pipeline/geom.mjs';
@@ -166,6 +167,9 @@ test('a tiny city compiles into decodable chunks', () => {
     way(8, { railway: 'subway', ref: '4', bridge: 'yes' }, [[-150, -100], [-150, 120]]),
     way(10, { railway: 'station', name: '陆家嘴' }, square(-140, -10, -130, 20)),
     // A U-shaped block: its centroid is in the open courtyard.
+    // A shopping street with a shop row along its south side.
+    way(12, { highway: 'pedestrian', name: '南京东路' }, [[-120, -160], [-40, -160]]),
+    way(13, { building: 'retail', height: '24' }, square(-120, -175, -40, -166)),
     way(11, { building: 'office', height: '30' }, [[-120, 60], [-60, 60], [-60, 110], [-70, 110], [-70, 70], [-110, 70], [-110, 110], [-120, 110], [-120, 60]]),
   ];
   const grid = {
@@ -193,6 +197,17 @@ test('a tiny city compiles into decodable chunks', () => {
   assert.equal(city.rails.lines[0].bridge, true);
   const piers = [...city.tiles.values()].flatMap((t) => t.props).filter((p) => Math.abs(p.x + 150) < 1);
   assert.ok(piers.length >= 4, `viaduct piers: ${piers.length}`);
+  // Neon blade signs hang off the shop row, between it and the street.
+  const neon = [...city.tiles.values()].flatMap((t) => t.props).filter((p) => p.kind === PROP.NEON);
+  assert.ok(neon.length >= 4, `neon signs: ${neon.length}`);
+  for (const sign of neon) {
+    assert.ok(sign.z < -160 && sign.z > -166, `sign off the facade at z=${sign.z}`);
+    assert.ok(sign.y - sign.extra / 2 > 4, 'sign clears the shopfronts');
+  }
+  assert.deepEqual(city.manifest.shopStreets.map((st) => st.name), ['南京东路']);
+  const lanes = shopStreetLanes(city.manifest.shopStreets, () => 3);
+  assert.equal(lanes.length, 4);
+  assert.ok(lanes.every((lane) => lane.points[1] === 3.05 && lane.weight > 1));
   // No plant room or tank stands in the U's open courtyard.
   const floating = [...city.tiles.values()].flatMap((t) => t.props)
     .filter((p) => p.y > 20 && p.x > -110 && p.x < -70 && p.z > 72 && p.z < 110);

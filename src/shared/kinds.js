@@ -29,6 +29,8 @@ export const PROP = {
   PIER: 6,
   LIGHT: 7,
   CUPOLA: 8,
+  // Vertical neon blade signs along the shopping streets.
+  NEON: 9,
 };
 
 export const ROAD = {
