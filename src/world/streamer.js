@@ -132,6 +132,24 @@ function distanceField(grid, segments, pad, field) {
   return field;
 }
 
+// Each skyline box as a segment down its long axis, as wide as half its
+// short side: enough to tell a courtyard from open ground.
+function buildingSegments(skyline) {
+  const out = [];
+  const b = skyline?.boxes;
+  const stride = skyline?.stride || 8;
+  if (!b) return out;
+  for (let k = 0; k + stride <= b.length; k += stride) {
+    const [x, z, len, wid, ang] = [b[k], b[k + 1], b[k + 2], b[k + 3], b[k + 4]];
+    const long = len >= wid;
+    const half = (long ? len : wid) / 2 - (long ? wid : len) / 2;
+    const ux = long ? Math.cos(ang) : -Math.sin(ang);
+    const uz = long ? -Math.sin(ang) : -Math.cos(ang);
+    out.push({ ax: x - ux * half, az: z - uz * half, bx: x + ux * half, bz: z + uz * half, width: Math.min(len, wid) / 2 });
+  }
+  return out;
+}
+
 function roadSegments(roads) {
   const out = [];
   // From the traffic worker: a flat ax az bx bz buffer.
@@ -151,11 +169,12 @@ function roadSegments(roads) {
 // The terrain sheet: positions now, colours painted by paintTerrain. The
 // first paint runs before roads.json has arrived; a second one adds the
 // pavement beside the carriageways once it has.
-function terrainSheet(grid, waterLevel, embankments) {
+function terrainSheet(grid, waterLevel, embankments, skyline) {
   const { originX, originZ, step, cols, rows, heights } = grid;
   const segments = embankmentSegments(embankments);
   const onPromenade = hardBankHash(segments);
   const bank = distanceField(grid, segments, 4, new Float32Array(cols * rows).fill(1e9));
+  const nearBuilding = distanceField(grid, buildingSegments(skyline), 40, new Float32Array(cols * rows).fill(60));
   const pos = new Float32Array(cols * rows * 3);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -175,13 +194,13 @@ function terrainSheet(grid, waterLevel, embankments) {
     return !onPromenade(mx, mz, 10);
   };
   return {
-    grid, pos, col: new Float32Array(cols * rows * 3), bank, cols, rows, step, keepCell,
+    grid, pos, col: new Float32Array(cols * rows * 3), bank, nearBuilding, cols, rows, step, keepCell,
     wet: Number.isFinite(waterLevel) ? waterLevel : -1e9,
   };
 }
 
 function paintTerrain(sheet, roads) {
-  const { grid, pos, col, bank, wet } = sheet;
+  const { grid, pos, col, bank, nearBuilding, wet } = sheet;
   const nearRoad = distanceField(grid, roadSegments(roads), 22, new Float32Array(grid.cols * grid.rows).fill(40));
   const n = grid.cols * grid.rows;
   for (let i = 0; i < n; i++) {
@@ -201,6 +220,15 @@ function paintTerrain(sheet, roads) {
       cr = 0.5 + 0.08 * t;
       cg = 0.48 + 0.08 * t;
       cb = 0.45 + 0.06 * t;
+    } else if (nearBuilding[i] > 26) {
+      // Open ground away from any building: the lawns between estate slabs,
+      // verges and vacant lots. Mostly scrubby turf, some bare earth, and
+      // only the odd car park, rather than acres of paving.
+      const h = blockHash(Math.floor(x / 40) + 7, Math.floor(z / 40) - 3);
+      if (h < 0.45) { cr = 0.4; cg = 0.5; cb = 0.31; }
+      else if (h < 0.7) { cr = 0.47; cg = 0.53; cb = 0.36; }
+      else if (h < 0.85) { cr = 0.52; cg = 0.45; cb = 0.33; }
+      else { cr = 0.56; cg = 0.55; cb = 0.51; }
     } else {
       // Inner Shanghai is mostly paved: courtyards, car parks and lanes, with
       // some turf. Real parks and greens come from OSM polygons on top.
@@ -502,7 +530,7 @@ export function createStreamer({ scene, getView }) {
       // Cells carved into the channel are painted as river. That follows the
       // bed: the water surface rides metres above it, over low dry land too.
       wetBelow = city.manifest.riverBed != null ? city.manifest.riverBed + 1.75 : waterLevel;
-      sheet = paintTerrain(terrainSheet(grid, wetBelow, city.manifest.embankments), null);
+      sheet = paintTerrain(terrainSheet(grid, wetBelow, city.manifest.embankments, city.skyline), null);
       terrainMesh = buildTerrainChunks(sheet, carpetMat);
       scene.add(terrainMesh);
       this.update();

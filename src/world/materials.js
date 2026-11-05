@@ -689,7 +689,9 @@ const FACADE_MAIN = /* glsl */`
       diffuseColor.rgb *= 1.0 - beltCourse * 0.28;
     }
     if (shop) {
-      float sign = box(fy, 0.84, 0.985, wy) * box(fx, 0.03, 0.97, wx) * step(0.25, hash12(room + 57.0));
+      // Signboards only over the street-level shopfronts; the podium's upper
+      // floors keep plain glazing rather than a coloured band on every floor.
+      float sign = box(fy, 0.84, 0.985, wy) * box(fx, 0.03, 0.97, wx) * step(0.25, hash12(room + 57.0)) * step(row, 0.5);
       vec3 sc = mix(hue(hash12(room + 71.0)), vec3(0.95), 0.35 * step(0.6, hash12(room + 83.0)));
       diffuseColor.rgb = mix(diffuseColor.rgb, sc * 0.75, sign);
       gEmissive += sign * sc * uNight * 1.6;
@@ -735,7 +737,7 @@ function patchFacade(shader) {
 export function createBuildingMaterial() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   material.onBeforeCompile = patchFacade;
-  material.customProgramCacheKey = () => 'sh-facade-34';
+  material.customProgramCacheKey = () => 'sh-facade-35';
   return material;
 }
 
@@ -772,6 +774,8 @@ export function createGroundMaterial({ carpet = false } = {}) {
           float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
           // grass and trees: the yellower, greyer green of real turf
           float green = smoothstep(0.03, 0.12, c.g - max(c.r, c.b));
+          // bare earth: brown, much less blue than any paving
+          float earth = (1.0 - smoothstep(0.45, 0.55, c.b / max(c.r, 1e-3))) * (1.0 - green);
           float turf = dot(c, vec3(0.3, 0.59, 0.11));
           c = mix(c, mix(vec3(turf), c, 0.6) * vec3(1.22, 1.12, 0.72) * 1.3, green);
           c *= (0.93 + 0.14 * blotch) * (0.95 + 0.1 * grain);
@@ -781,13 +785,14 @@ export function createGroundMaterial({ carpet = false } = {}) {
             vec2 uvG = uv * uGroundScale[gi], uvP = uv * uGroundScale[pi];
             vec3 grassTex = texture(uGroundAlb, vec3(uvG, G_GRASS)).rgb / uGroundMean[gi];
             vec3 paveTex = texture(uGroundAlb, vec3(uvP, G_PAVEMENT)).rgb / uGroundMean[pi];
-            c *= mix(paveTex, grassTex, green);
-            gUv = green > 0.5 ? uvG : uvP;
-            gNt = readNormal(uGroundNor, gUv, green > 0.5 ? G_GRASS : G_PAVEMENT);
+            float soft = max(green, earth);
+            c *= mix(paveTex, grassTex, soft);
+            gUv = soft > 0.5 ? uvG : uvP;
+            gNt = readNormal(uGroundNor, gUv, soft > 0.5 ? G_GRASS : G_PAVEMENT);
             gNs = 0.8;
           }
           // Quay and promenade: stone slabs, so the bank is not one flat grey.
-          if (green < 0.25) {
+          if (green < 0.25 && earth < 0.5) {
             vec2 q = vWorld.xz / vec2(1.25, 0.8);
             q.x += 0.5 * mod(floor(q.y), 2.0);
             vec2 f = fract(q);
@@ -842,7 +847,7 @@ export function createGroundMaterial({ carpet = false } = {}) {
       .replace('#include <normal_fragment_maps>', PHOTO_NORMAL)
       .replace('#include <lights_fragment_end>', LAMP_READ);
   };
-  material.customProgramCacheKey = () => (carpet ? 'sh-ground-carpet-2' : 'sh-ground-3');
+  material.customProgramCacheKey = () => (carpet ? 'sh-ground-carpet-3' : 'sh-ground-4');
   return material;
 }
 
