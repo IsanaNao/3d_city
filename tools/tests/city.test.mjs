@@ -213,6 +213,11 @@ test('a tiny city compiles into decodable chunks', () => {
     .filter((p) => p.y > 20 && p.x > -110 && p.x < -70 && p.z > 72 && p.z < 110);
   assert.equal(floating.length, 0);
   assert.ok(city.manifest.waterLevel != null);
+  // The primary road runs across the water at z=30; its grade does not
+  // spread over the channel and fill it back in.
+  const t = city.terrain;
+  const under = t.heights[Math.round((40 - t.originZ) / t.step) * t.cols + Math.round((40 - t.originX) / t.step)];
+  assert.ok(under < city.manifest.waterLevel, `bed under the road at ${under}`);
   assert.ok(Array.isArray(city.manifest.bridges));
   const tile = city.tiles.values().next().value;
   const bytes = encodeTileSafe(tile);

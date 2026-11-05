@@ -230,7 +230,7 @@ function pondRimLevel(grid, ring) {
   return rim[Math.floor(rim.length * 0.75)] - 0.6;
 }
 
-function carvePonds(grid, ponds) {
+function carvePonds(grid, ponds, wet = null) {
   const { cols, rows, originX, originZ, step } = grid;
   const out = [];
   // OSM often draws one lake as several touching polygons; they share one
@@ -279,6 +279,7 @@ function carvePonds(grid, ponds) {
         if (!pointInPoly(originX + c * step, originZ + r * step, ring)) continue;
         const i = r * cols + c;
         grid.heights[i] = Math.min(grid.heights[i], level - 1.0);
+        if (wet) wet[i] = 1;
       }
     }
   }
@@ -287,7 +288,10 @@ function carvePonds(grid, ponds) {
 
 export function carveWater(grid, allWaters) {
   const { river: waters, ponds } = splitPonds(allWaters);
-  const pondLevels = carvePonds(grid, ponds);
+  // Every cell carved under water, river or pond, so later passes (the road
+  // flattening) leave the channel alone.
+  const underWater = new Uint8Array(grid.cols * grid.rows);
+  const pondLevels = carvePonds(grid, ponds, underWater);
   const boxed = [];
   for (const w of waters) {
     const ring = w.rings?.[0];
@@ -354,7 +358,10 @@ export function carveWater(grid, allWaters) {
   const p80 = ringH.length ? ringH[Math.min(ringH.length - 1, Math.floor(ringH.length * 0.82))] : 11;
   const bank = Math.max(8, Math.min(16, p80));
 
-  for (const i of insideIdx) grid.heights[i] = bed;
+  for (const i of insideIdx) {
+    grid.heights[i] = bed;
+    underWater[i] = 1;
+  }
   for (let i = 0; i < n; i++) {
     if (dist[i] <= 0 || dist[i] > REACH) continue;
     if (grid.heights[i] < Math.min(bank - 2.2, 8.5)) grid.heights[i] = bank;
@@ -362,7 +369,7 @@ export function carveWater(grid, allWaters) {
   // The DEM reads the city about ten metres above the river; on the Bund the
   // promenade is only four to five metres above the water. The surface rides
   // up to that freeboard, and the channel stays carved below it.
-  return { waterLevel: Math.max(bed + 1.75, bank - 5.5), bank, bed, ponds: pondLevels };
+  return { waterLevel: Math.max(bed + 1.75, bank - 5.5), bank, bed, ponds: pondLevels, underWater };
 }
 
 // Bund west bank and the Lujiazui shore get a hard wall. Other edges stay as they are.
@@ -1311,7 +1318,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       draped.push({ ...road, points, y });
     }
   }
-  flattenTerrainUnderRoads(carved, draped);
+  flattenTerrainUnderRoads(carved, draped, hydro?.underWater);
 
   const graph = buildRoadGraph(draped, parsed.signals);
   const railPieces = [];
@@ -1556,7 +1563,9 @@ function relaxStreetGrade(points, y) {
   return y.map((_, i) => y[a] + grade * (cum[i] - cum[a]));
 }
 
-function flattenTerrainUnderRoads(grid, roads) {
+// A street's grade spreads 20 m either side; it stops at the water's edge, or
+// the Bund's approach to the Waibaidu Bridge fills the Suzhou Creek mouth.
+function flattenTerrainUnderRoads(grid, roads, wet = null) {
   const { cols, rows, originX, originZ, step } = grid;
   const original = Float32Array.from(grid.heights);
   const best = new Float32Array(grid.heights.length);
@@ -1589,6 +1598,7 @@ function flattenTerrainUnderRoads(grid, roads) {
             if (dist > reach) continue;
             const influence = dist <= half ? 1 : 1 - (dist - half) / apron;
             const idx = r * cols + c;
+            if (wet && wet[idx]) continue;
             if (influence > weight[idx]) {
               weight[idx] = influence;
               best[idx] = y;
