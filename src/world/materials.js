@@ -466,7 +466,7 @@ const FACADE_MAIN = /* glsl */`
     interior = mix(interior, vec3(0.42, 0.42, 0.4), far);
 
     // lit rooms: shops and offices more often than homes; no two buildings alike
-    float onRate = shop ? 0.75 : office > 0.5 ? 0.32 : 0.24;
+    float onRate = shop ? 0.75 : office > 0.5 ? 0.32 : 0.34;
     float b1 = fract(sf * 11.7), b2 = fract(sf * 17.3), b3 = fract(sf * 23.9);
     onRate *= mix(0.35, 1.9, b1);
     if (!shop && office > 0.5 && b2 > 0.4) onRate = mix(0.42, 0.92, step(0.5, hash12(vec2(row * 3.0 + mod(seed, 37.0), mod(seed, 53.0)))));
@@ -481,9 +481,15 @@ const FACADE_MAIN = /* glsl */`
     float slot = floor(uTime / (90.0 + 240.0 * hash12(room + 37.0)) + hash12(room + 41.0) * 64.0);
     float fickle = step(0.6, hash12(room + 31.0));
     float onClose = step(1.0 - onRate, hash12(room + 23.0 + fickle * vec2(mod(slot, 61.0) * 7.13, mod(slot, 47.0) * 3.71)));
-    float on = mix(onClose, floorGlow, far);
+    // Below a pixel a window resolves to its building's share of lit rooms,
+    // so a far estate is a scatter of light, not a wall of lit glass.
+    float farOn = mix(clamp(onRate * 1.15, 0.0, 1.0) * mix(0.7, 1.0, floorOn), floorGlow, tall);
+    float on = mix(onClose, farOn, far);
     if (towerShaft || height > 70.0) on = floorGlow;
-    if (podiumBlock) on = shop ? max(on, 0.9) : max(on, mix(0.52, 0.9, floorOn));
+    // The shop floors of an office or shopping podium stay lit late; the
+    // floors above, and housing slabs of the same height, light room by room.
+    bool podiumLit = podiumBlock && kind > 1.5 && kind < 3.5;
+    if (podiumLit && shop) on = max(on, 0.9);
 
     float tint = hash12(room + 61.0);
     vec3 warm = mix(vec3(1.0, 0.6, 0.3), vec3(1.0, 0.82, 0.6), hash12(room + 67.0));
@@ -546,10 +552,18 @@ const FACADE_MAIN = /* glsl */`
       vec3 farTone = office > 0.5
         ? mix(vec3(1.0, 0.88, 0.7), vec3(0.86, 0.92, 1.0), step(0.3, b2))
         : mix(vec3(1.0, 0.76, 0.46), vec3(1.0, 0.86, 0.66), b3);
-      room3 = mix(room3, farTone, far);
+      // Scaled to what a lit room averages up close (lamp falloff, curtains),
+      // or a mid-rise block 600 m off glowed three times brighter than near.
+      room3 = mix(room3, farTone * mix(0.4, 0.7, tall), far);
       soft = mix(soft, farTone, far);
       float power = uNight * on * glow * 0.78 * 1.75;
-      if (kind > 5.5) power *= 0.22;
+      // The Bund's front row is washed in full from the promenade. Heritage
+      // blocks further in are lit more sparingly: about half carry a softer
+      // wash, the rest only their windows. A washed face dims its windows.
+      float bundFront = smoothstep(-1380.0, -1320.0, vWorld.x) * (1.0 - smoothstep(-960.0, -900.0, vWorld.x))
+        * step(-600.0, vWorld.z) * step(vWorld.z, 480.0);
+      float flood = max(bundFront, step(0.5, fract(sf * 13.1)) * 0.4);
+      if (kind > 5.5) power *= mix(1.0, 0.22, flood);
       gEmissive += pane * (interior * daylight + room3 * soft * power);
       if (tallOffice > 0.5) {
         float bayW = towerStyle < 0.5 ? 3.0
@@ -574,8 +588,8 @@ const FACADE_MAIN = /* glsl */`
         float wash = 0.62 + 0.4 * bundGraze;
         float edge = 1.55 * bundCorn + 1.05 * bundTop;
         float pilaster = smoothstep(0.9, 0.99, fract(vWall.x / 6.8));
-        gEmissive += wall * vec3(1.05, 0.62, 0.26) * uNight * stone * wash;
-        gEmissive += vec3(1.02, 0.56, 0.2) * uNight * stone * (edge + pilaster * 0.42);
+        gEmissive += wall * vec3(1.05, 0.62, 0.26) * uNight * stone * wash * flood;
+        gEmissive += vec3(1.02, 0.56, 0.2) * uNight * stone * (edge + pilaster * 0.42) * flood;
       }
       float spill = (1.0 - far) * valid * power * 0.16;
       gEmissive += soft * spill * (inWin * frame * 0.6 + (1.0 - inWin) * exp(min(edge, 0.0) * 4.5) * step(-0.9, edge));
@@ -679,10 +693,12 @@ const FACADE_MAIN = /* glsl */`
     // the lintel shades the top of the opening
     if (!usePhoto) diffuseColor.rgb *= 1.0 - 0.35 * inWin * (1.0 - smoothstep(0.0, 0.18, wmax.y - pm.y)) * (1.0 - far);
     if (podiumBlock) {
-      float belt = max(exp(-abs(v - 10.2) * 1.15), exp(-abs(v - 3.4) * 1.5));
-      vec3 podLed = mix(vec3(1.0, 0.58, 0.24), vec3(0.35, 0.72, 1.0), step(0.55, fract(sf * 4.1 + vWall.x * 0.02)));
-      gEmissive += podLed * uNight * belt * 0.85;
-      gEmissive += pane * vec3(1.0, 0.74, 0.42) * uNight * 0.2 * on;
+      if (podiumLit) {
+        float belt = max(exp(-abs(v - 10.2) * 1.15), exp(-abs(v - 3.4) * 1.5));
+        vec3 podLed = mix(vec3(1.0, 0.58, 0.24), vec3(0.35, 0.72, 1.0), step(0.55, fract(sf * 4.1 + vWall.x * 0.02)));
+        gEmissive += podLed * uNight * belt * 0.85;
+        gEmissive += pane * vec3(1.0, 0.74, 0.42) * uNight * 0.2 * on;
+      }
       float pierM = 1.0 - smoothstep(0.0, 0.16, abs(fract(vWall.x / mix(3.6, 6.2, fract(sf * 2.3))) - 0.5));
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.57, 0.6), pierM * 0.85);
       float beltCourse = smoothstep(0.78, 0.94, fract(v / max(floorH, 0.5)));
@@ -737,7 +753,7 @@ function patchFacade(shader) {
 export function createBuildingMaterial() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   material.onBeforeCompile = patchFacade;
-  material.customProgramCacheKey = () => 'sh-facade-35';
+  material.customProgramCacheKey = () => 'sh-facade-39';
   return material;
 }
 

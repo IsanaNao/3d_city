@@ -159,13 +159,15 @@ function outskirtsMaterial() {
           float pane = mix(step(0.25, f.x) * step(0.3, f.y), 0.55, smoothstep(0.25, 0.8, fw));
           if (wall) diffuseColor.rgb *= 1.0 - 0.28 * pane;
           // Night: dark masses; the windows carry the light.
-          diffuseColor.rgb *= 1.0 - 0.8 * uNight;
-          float lit = mix(step(0.74, outHash(floor(cellP) + floor(vOut.xz / 40.0))), 0.26, smoothstep(0.25, 0.8, fw));
+          // Far off, a stand-in block is a dim mass with a sprinkle of light:
+          // at full brightness the whole horizon read as an amber wall.
+          diffuseColor.rgb *= 1.0 - 0.9 * uNight;
+          float lit = mix(step(0.8, outHash(floor(cellP) + floor(vOut.xz / 40.0))), 0.12, smoothstep(0.25, 0.8, fw));
           vec3 warm = mix(vec3(1.0, 0.78, 0.5), vec3(0.85, 0.9, 1.0), step(0.7, outHash(floor(vOut.xz / 40.0))));
-          if (wall) totalEmissiveRadiance += warm * lit * pane * uNight * 0.6;
+          if (wall) totalEmissiveRadiance += warm * lit * pane * uNight * 0.45;
         }`);
   };
-  material.customProgramCacheKey = () => 'outskirts-2';
+  material.customProgramCacheKey = () => 'outskirts-3';
   return material;
 }
 
