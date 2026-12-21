@@ -11,6 +11,7 @@ import { createBridges } from './bridges.js';
 import { createEmbankments } from './embankment.js';
 import { createLandmarks } from './landmarks.js';
 import { mergeChildren } from './merge.js';
+import { createCollisionIndex } from './collision.js';
 import { createClusters } from './clusters.js';
 import { buildTerrainChunks, repaintTerrain, updateTerrainLod } from './terrainlod.js';
 import {
@@ -241,6 +242,8 @@ export function createStreamer({ scene, getView }) {
   let wanted = new Set();
   const pickables = [];
   const clusters = createClusters(scene);
+  const collision = createCollisionIndex();
+  let tileRevision = 0;
   let known = new Set();
   let root = '';
   let grid = null;
@@ -278,7 +281,6 @@ export function createStreamer({ scene, getView }) {
       mesh.receiveShadow = true;
       mesh.userData.buildings = group.userData.buildings;
       group.add(mesh);
-      pickables.push(mesh);
       parts.building = mesh;
     }
     if (tile.land) {
@@ -373,10 +375,16 @@ export function createStreamer({ scene, getView }) {
     group.userData.key = key;
     applyDistance(group, getView().camera.position);
     scene.add(group);
+    const building = group.userData.parts.building;
+    if (building) {
+      pickables.push(building);
+      collision.add(building);
+    }
     clusters.add(group, tile.tx, tile.tz);
     if (group.userData.pools) lampScene.add(group.userData.pools);
     if (group.userData.water) waterCount += 1;
     loaded.set(key, group);
+    tileRevision++;
     pump();
   }
 
@@ -407,17 +415,20 @@ export function createStreamer({ scene, getView }) {
       group.userData.pools.dispose();
     }
     if (group.userData.water) waterCount -= 1;
+    const building = group.userData.parts.building;
+    if (building) {
+      collision.remove(building);
+      const i = pickables.indexOf(building);
+      if (i >= 0) pickables.splice(i, 1);
+    }
     group.traverse((obj) => {
-      if (obj.userData?.buildings) {
-        const i = pickables.indexOf(obj);
-        if (i >= 0) pickables.splice(i, 1);
-      }
       // Instanced meshes own their per-instance buffers even when the
       // geometry is shared; without this every streamed tile leaks them.
       if (obj.isInstancedMesh) obj.dispose();
       if (obj.geometry && !obj.userData.sharedGeo && !obj.geometry.userData?.sharedGeo) obj.geometry.dispose();
     });
     loaded.delete(key);
+    tileRevision++;
   }
 
   // Props and tree crowns by distance from the eye.
@@ -443,6 +454,8 @@ export function createStreamer({ scene, getView }) {
     waterMat,
     headMat,
     get hasWater() { return waterCount > 0; },
+    collision,
+    get tileRevision() { return tileRevision; },
     get loadedCount() { return loaded.size; },
     get loadingCount() { return loading.size + queue.length; },
     get total() { return known.size; },
@@ -462,6 +475,7 @@ export function createStreamer({ scene, getView }) {
         const models = mergeChildren(createLandmarks(city.manifest.landmarks));
         scene.add(models);
         this.landmarks = models;
+        for (const model of models.children) collision.add(model);
       }
       if (city.manifest.bridges?.length) {
         scene.add(mergeChildren(createBridges(city.manifest.bridges)));
