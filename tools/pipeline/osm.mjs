@@ -94,6 +94,8 @@ function relationPolys(el, proj) {
   }));
 }
 
+const BUND_BOULEVARD = /中山东[一二]路/;
+
 export function carriageWidth(tags, highway) {
   const name = tags.name || '';
   const lanes = Number.parseFloat(tags.lanes);
@@ -101,19 +103,19 @@ export function carriageWidth(tags, highway) {
   // Century Avenue is a 100 m boulevard. Each OSM carriageway is one direction;
   // a bare lane count understates the bus lanes and the shoulder.
   if (/世纪大道/.test(name)) {
-    const n = lanes >= 1 && lanes <= 10 ? lanes : 4;
+    const n = lanes >= 1 && lanes <= 12 ? lanes : 4;
     return Math.max(tagged > 3 ? tagged : 0, n * 3.6 + 3);
   }
   // OSM keeps one 3-lane direction. The surface road between the Bund fronts
   // and the flood wall is a ten-lane boulevard with a narrow median.
-  if (/中山东[一二]路/.test(name)) return 10 * 3.35 + 1.5;
+  if (BUND_BOULEVARD.test(name)) return 10 * 3.35 + 1.5;
   const elevated = tags.bridge === 'yes' || tags.bridge === 'viaduct' || Number(tags.layer) > 0;
   if (elevated && (highway === 'trunk' || highway === 'motorway' || highway === 'trunk_link')) {
-    const n = lanes >= 1 && lanes <= 8 ? lanes : 2;
+    const n = lanes >= 1 && lanes <= 12 ? lanes : 2;
     return Math.max(tagged > 3 && tagged < 48 ? tagged : 0, n * 3.6 + 2.2);
   }
   if (tagged > 3 && tagged < 48) return tagged;
-  if (lanes >= 1 && lanes <= 10) return lanes * 3.35 + 0.5;
+  if (lanes >= 1 && lanes <= 12) return lanes * 3.35 + 0.5;
   return WIDTH[highway] || 6.5;
 }
 
@@ -444,15 +446,22 @@ export function parseCity(elements, proj, sampleHeight) {
         const lv = Number.isFinite(layer) && layer > 0 ? layer : 1;
         const lift = deckLift(tags, ordered, bridge, lv);
         const width = carriageWidth(tags, highway);
+        // Keep the Bund's reconstructed boulevard. Elsewhere shoulders and
+        // bus bays can widen a carriageway without adding a traffic lane.
+        const bund = BUND_BOULEVARD.test(tags.name || '');
+        const taggedLanes = Number(tags.lanes);
+        const lanes = !bund && Number.isInteger(taggedLanes) && taggedLanes >= 1 && taggedLanes <= 12
+          ? taggedLanes : laneCount(width);
         roads.push({
           id: el.id,
           points: ordered,
           drive: true,
           oneway,
+          oneWayMarkings: oneway && !bund,
           bridge,
           link: /_link$/.test(highway),
           width,
-          lanes: laneCount(width),
+          lanes,
           cls: CLASS[highway] ?? ROAD.RESIDENTIAL,
           speed: parseSpeed(tags, SPEED[highway] || 8),
           lift,

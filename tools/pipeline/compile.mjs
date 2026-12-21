@@ -1118,7 +1118,9 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       continue;
     }
     const lanes = road.lanes || 2;
-    appendStrip(buckets, road.points, road.y, road.width / 2, road.cls, 10 + lanes, areaRect);
+    // A quarter is exact in float32 and rounds away in older viewers.
+    const flags = 10 + lanes + (road.oneWayMarkings ? 0.25 : 0);
+    appendStrip(buckets, road.points, road.y, road.width / 2, road.cls, flags, areaRect);
     if (/中山东/.test(road.name || '') && !road.bridge) addBoulevardCrossings(buckets, road, areaRect);
     if (road.sidewalk) {
       const sw = road.sidewalk;
@@ -1139,7 +1141,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     }
   }
   for (const mark of graph.crosswalks) {
-    appendStrip(buckets, mark.points, mark.y, mark.width / 2, ROAD.CROSSWALK, 0, areaRect);
+    appendStrip(buckets, mark.points, mark.y, mark.width / 2, ROAD.CROSSWALK, 10 + mark.width, areaRect);
   }
   for (const line of rails) {
     appendStrip(buckets, line.points, line.y, 1.7, ROAD.RAIL, line.tunnel ? 2 : 0, areaRect);
@@ -1317,7 +1319,7 @@ function addBoulevardCrossings(buckets, road, areaRect) {
       appendStrip(buckets, [
         [x - dx * depth * 0.5, z - dz * depth * 0.5],
         [x + dx * depth * 0.5, z + dz * depth * 0.5],
-      ], [y, y], road.width / 2, ROAD.CROSSWALK, 0, areaRect);
+      ], [y, y], road.width / 2, ROAD.CROSSWALK, 10 + road.width, areaRect);
       next += 120;
     }
     walked += len;
