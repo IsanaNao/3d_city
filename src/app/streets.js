@@ -16,7 +16,8 @@ const PERSON_RANGE = 650;
 export function createStreets({ scene, onReady }) {
   const paint = new THREE.Color();
   let worker = null;
-  // A step is in flight; frames skip asking rather than queue work up.
+  const lastEye = new THREE.Vector3();
+  // Both init and step need a reply before another request can be sent.
   let busy = false;
   let fresh = false;
   let count = 0;
@@ -64,8 +65,6 @@ export function createStreets({ scene, onReady }) {
       const x = list[o];
       if (Number.isNaN(x) || !near(eye, x, list[o + 1], list[o + 2], CAR_RANGE)) continue;
       setVehicleMatrix(cars.body, n, cars.dummy, x, list[o + 1], list[o + 2], list[o + 3], list[o + 4]);
-      cars.glass.setMatrixAt(n, cars.dummy.matrix);
-      cars.lamps.setMatrixAt(n, cars.dummy.matrix);
       if (carSlots[n] !== i) {
         carSlots[n] = i;
         cars.body.setColorAt(n, carPaint(i, paint));
@@ -75,8 +74,6 @@ export function createStreets({ scene, onReady }) {
     }
     cars.body.count = cars.glass.count = cars.lamps.count = cars.beams.count = n;
     cars.body.instanceMatrix.needsUpdate = true;
-    cars.glass.instanceMatrix.needsUpdate = true;
-    cars.lamps.instanceMatrix.needsUpdate = true;
     if (repaint) cars.body.instanceColor.needsUpdate = true;
   }
 
@@ -90,8 +87,6 @@ export function createStreets({ scene, onReady }) {
       const o = i * PERSON_STRIDE;
       if (!near(eye, list[o], list[o + 1], list[o + 2], PERSON_RANGE)) continue;
       setVehicleMatrix(people.mesh, n, people.dummy, list[o], list[o + 1] + list[o + 5], list[o + 2], list[o + 3], list[o + 4]);
-      people.legs.setMatrixAt(n, people.dummy.matrix);
-      people.heads.setMatrixAt(n, people.dummy.matrix);
       if (personSlots[n] !== i) {
         personSlots[n] = i;
         people.mesh.setColorAt(n, shirtPaint(i, paint));
@@ -102,8 +97,6 @@ export function createStreets({ scene, onReady }) {
     }
     people.mesh.count = people.legs.count = people.heads.count = n;
     people.mesh.instanceMatrix.needsUpdate = true;
-    people.legs.instanceMatrix.needsUpdate = true;
-    people.heads.instanceMatrix.needsUpdate = true;
     if (repaint) {
       people.mesh.instanceColor.needsUpdate = true;
       people.legs.instanceColor.needsUpdate = true;
@@ -114,7 +107,13 @@ export function createStreets({ scene, onReady }) {
     get count() { return count; },
     // The road graph is fetched and parsed by the worker itself.
     start(url) {
-      worker = new Worker(new URL('../sim/worker.js', import.meta.url), { type: 'module' });
+      try {
+        worker = new Worker(new URL('../sim/worker.js', import.meta.url), { type: 'module' });
+      } catch (error) {
+        stop(error);
+        return;
+      }
+      busy = true;
       worker.onmessage = (event) => {
         const msg = event.data;
         if (msg.type === 'error') {
@@ -132,6 +131,7 @@ export function createStreets({ scene, onReady }) {
           }
           onReady?.(msg.segments);
           // One zero-length step so parked traffic shows even with ?traffic=0.
+          busy = false;
           request(0);
         } else if (msg.type === 'poses') {
           // The previous buffers go back to the worker on the next request.
@@ -147,9 +147,10 @@ export function createStreets({ scene, onReady }) {
       worker.postMessage({ type: 'init', url });
     },
     request,
-    // Repack only when the worker has delivered new poses.
+    // Even parked traffic needs culling after a camera move.
     pack(eye) {
-      if (!fresh) return;
+      if (!fresh && (busy || lastEye.equals(eye))) return;
+      lastEye.copy(eye);
       if (cars) packCars(eye);
       if (people) packPeople(eye);
       fresh = false;
