@@ -400,5 +400,4 @@ export function syncBridgeNight(night) {
   beaconMat.emissiveIntensity = 0.3 + night * 2.2;
   // The truss is outlined in warm light at night.
   trussSteel.emissiveIntensity = night * 0.28;
-  void cityUniforms;
 }

@@ -4,21 +4,21 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { sunVector, duskHaze } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
 import { boatPose, createBoats, stepBoats } from './sim/crowd.js';
-import { CAR_STRIDE, PERSON_STRIDE } from './sim/poses.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
-import { yawFromHeading } from './sim/path.js';
 import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/materials.js';
 import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
 import { LampLight } from './world/lamplight.js';
 import { DETAIL_LAYER, WaterMirror, WATER_LAYER } from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
+import { createKeyboard } from './app/keyboard.js';
+import { createStreets } from './app/streets.js';
 import { syncBridgeNight } from './world/bridges.js';
 import { syncEmbankmentNight } from './world/embankment.js';
 import { loadPhotoTextures } from './world/textures.js';
 import { signMaterial } from './world/props.js';
 import {
-  WAKE_LAYER, carPaint, createBoatFleet, createCarFleet, createPersonFleet, createTrainMesh, pantsPaint, setVehicleMatrix, shirtPaint,
+  WAKE_LAYER, createBoatFleet, createTrainMesh, setVehicleMatrix,
 } from './world/vehicles.js';
 
 const base = import.meta.env.BASE_URL;
@@ -106,7 +106,6 @@ const skyPreset = params.get('sky') || '';
 const pearlPin = params.get('pearl') || '';
 const hazeFog = new THREE.Color(0.86, 0.78, 0.74);
 
-const keys = new Set();
 const signAtlas = makeSignAtlas();
 const signsMat = signMaterial(signAtlas);
 let hour = Number(params.get('time') ?? 10.5);
@@ -118,22 +117,24 @@ trafficBox.checked = trafficOn;
 trainsBox.checked = trainsOn;
 timeInput.value = String(hour);
 
+const keyboard = createKeyboard({
+  camera, controls, onNight: () => document.querySelector('#night').click(),
+});
+const streets = createStreets({
+  scene,
+  onReady(segments) {
+    streamer.paintRoads({ segments });
+    applySun(true);
+  },
+});
+
 const streamer = createStreamer({
   scene,
   getView: () => ({ target: controls.target, camera }),
 });
 
-let cars = null;
-let streetWorker = null;
-let streetBusy = false;
-let streetFresh = false;
-let streetCount = 0;
-let streetPoses = { cars: new Float32Array(0), people: new Float32Array(0) };
-let streetSpare = { cars: null, people: null };
-let people = null;
 let boats = null;
 let boatMesh = null;
-let trains = null;
 let trainMesh = null;
 let trainList = [];
 let running = false;
@@ -156,27 +157,42 @@ function shanghaiNow() {
   return h + m / 60;
 }
 
-function applySun() {
+const _sun = new THREE.Vector3();
+let litHour = NaN;
+
+// Everything that follows the time of day. It only changes when the hour
+// does, or when new lit things (cars, boats, trains) join the scene, so it
+// runs then rather than every frame.
+function applyTime() {
+  litHour = hour;
   const sunPos = sunVector(hour, dayOfYear, 31.23);
-  env.setSun(new THREE.Vector3(sunPos.x, sunPos.y, sunPos.z));
+  env.setSun(_sun.set(sunPos.x, sunPos.y, sunPos.z));
   const haze = duskHaze(env.elevation, skyPreset);
   cityUniforms.uHaze.value = haze;
   if (haze > 0) env.fogColor.lerp(hazeFog, haze * 0.6);
   syncPearlShow(hour, pearlPin);
-  const shadowMoved = env.follow(controls.target, camera);
   cityUniforms.uSkyGain.value = 1 / env.exposure;
-  post.apply(env, controls.target.y);
   const night = env.night;
   if (streamer.headMat) streamer.headMat.emissiveIntensity = night * 4;
   syncLandmarkNight(night);
   syncBridgeNight(night);
   syncEmbankmentNight(night);
   signsMat.emissiveIntensity = 0.15 + night * 0.9;
-  if (cars) cars.lampMat.emissiveIntensity = 0.05 + night * 5;
+  streets.setNight(night);
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
   if (trainMesh) trainMesh.windows.material.emissiveIntensity = night * 1.2;
   clockEl.textContent = formatHour(hour);
-  return shadowMoved;
+}
+
+// Per frame: the time-of-day state when the hour moved, then the shadow
+// frustum and the height fog, which follow the camera. Returns true when the
+// shadow map needs redrawing.
+function applySun(force = false) {
+  if (force || hour !== litHour) applyTime();
+  else env.bakeSky();
+  const shadowMoved = env.follow(controls.target, camera);
+  post.apply(env, controls.target.y);
+  return shadowMoved || force;
 }
 
 const _lastCam = new THREE.Vector3();
@@ -220,132 +236,18 @@ function blockCamera() {
   _lastTarget.copy(controls.target);
 }
 
-function moveTarget(dt) {
-  if (!keys.size) return;
-  const forward = new THREE.Vector3();
-  camera.getWorldDirection(forward);
-  forward.y = 0;
-  if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
-  forward.normalize();
-  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-  const speed = (keys.has('shift') ? 280 : 90) * dt;
-  const delta = new THREE.Vector3();
-  if (keys.has('w')) delta.add(forward);
-  if (keys.has('s')) delta.sub(forward);
-  if (keys.has('d')) delta.add(right);
-  if (keys.has('a')) delta.sub(right);
-  if (delta.lengthSq() === 0) return;
-  delta.normalize().multiplyScalar(speed);
-  controls.target.add(delta);
-  camera.position.add(delta);
-}
-
 function showBuilding(hit) {
   const list = hit.object.userData.buildings;
   const id = hit.object.geometry.getAttribute('aId')?.getX(hit.face.a);
   const info = list?.[id | 0];
   if (!info) { inspect.hidden = true; return; }
   inspect.hidden = false;
-  inspect.innerHTML = `<h2>${info.name || '未命名建筑'}</h2><p>${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米</p>`;
-}
-
-// Cars and people a few pixels long are not drawn: the ones near the camera
-// are packed into the first instance slots and the meshes draw only those.
-// A slot is repainted only when a different agent lands in it.
-const CAR_RANGE = 1600;
-const PERSON_RANGE = 650;
-const _paint = new THREE.Color();
-let carSlots = null;
-let personSlots = null;
-
-function nearEye(x, y, z, range) {
-  const p = camera.position;
-  const dx = x - p.x;
-  const dy = y - p.y;
-  const dz = z - p.z;
-  return dx * dx + dy * dy + dz * dz < range * range;
-}
-
-// Car and person poses arrive from the traffic worker as flat buffers; only
-// the copies near the camera become instances. Colour follows the car index,
-// not the instance slot, so a car keeps its paint as others come and go.
-function packCars() {
-  const poses = streetPoses.cars;
-  const total = poses.length / CAR_STRIDE;
-  if (!carSlots) carSlots = new Int32Array(total).fill(-1);
-  let n = 0;
-  let repaint = false;
-  for (let i = 0; i < total; i++) {
-    const o = i * CAR_STRIDE;
-    const x = poses[o];
-    if (Number.isNaN(x) || !nearEye(x, poses[o + 1], poses[o + 2], CAR_RANGE)) continue;
-    const y = poses[o + 1];
-    const z = poses[o + 2];
-    setVehicleMatrix(cars.body, n, cars.dummy, x, y, z, poses[o + 3], poses[o + 4]);
-    setVehicleMatrix(cars.glass, n, cars.dummy, x, y, z, poses[o + 3], poses[o + 4]);
-    setVehicleMatrix(cars.lamps, n, cars.dummy, x, y, z, poses[o + 3], poses[o + 4]);
-    if (carSlots[n] !== i) {
-      carSlots[n] = i;
-      cars.body.setColorAt(n, carPaint(i, _paint));
-      repaint = true;
-    }
-    n += 1;
-  }
-  cars.body.count = cars.glass.count = cars.lamps.count = cars.beams.count = n;
-  cars.body.instanceMatrix.needsUpdate = true;
-  cars.glass.instanceMatrix.needsUpdate = true;
-  cars.lamps.instanceMatrix.needsUpdate = true;
-  if (repaint) cars.body.instanceColor.needsUpdate = true;
-}
-
-function packPeople() {
-  const poses = streetPoses.people;
-  const total = poses.length / PERSON_STRIDE;
-  if (!personSlots) personSlots = new Int32Array(total).fill(-1);
-  let n = 0;
-  let repaint = false;
-  for (let i = 0; i < total; i++) {
-    const o = i * PERSON_STRIDE;
-    if (!nearEye(poses[o], poses[o + 1], poses[o + 2], PERSON_RANGE)) continue;
-    const x = poses[o];
-    const y = poses[o + 1] + poses[o + 5];
-    const z = poses[o + 2];
-    setVehicleMatrix(people.mesh, n, people.dummy, x, y, z, poses[o + 3], poses[o + 4]);
-    setVehicleMatrix(people.legs, n, people.dummy, x, y, z, poses[o + 3], poses[o + 4]);
-    setVehicleMatrix(people.heads, n, people.dummy, x, y, z, poses[o + 3], poses[o + 4]);
-    if (personSlots[n] !== i) {
-      personSlots[n] = i;
-      people.mesh.setColorAt(n, shirtPaint(i, _paint));
-      people.legs.setColorAt(n, pantsPaint(i, _paint));
-      repaint = true;
-    }
-    n += 1;
-  }
-  people.mesh.count = people.legs.count = people.heads.count = n;
-  people.mesh.instanceMatrix.needsUpdate = true;
-  people.legs.instanceMatrix.needsUpdate = true;
-  people.heads.instanceMatrix.needsUpdate = true;
-  if (repaint) {
-    people.mesh.instanceColor.needsUpdate = true;
-    people.legs.instanceColor.needsUpdate = true;
-  }
-}
-
-function stopStreets(reason) {
-  console.warn('Street traffic stopped:', reason);
-  streetWorker?.terminate();
-  streetWorker = null;
-  streetBusy = false;
-}
-
-// Ask the worker for the next step unless one is still in flight.
-function requestStreets(dt) {
-  if (!streetWorker || streetBusy) return;
-  streetBusy = true;
-  const { cars: c, people: p } = streetSpare;
-  streetSpare = { cars: null, people: null };
-  const transfer = [c, p].filter(Boolean).map((b) => b.buffer);
-  streetWorker.postMessage({ type: 'step', dt, cars: c, people: p }, transfer);
+  // OSM names are free text: set them as text, never as markup.
+  const title = document.createElement('h2');
+  title.textContent = info.name || '未命名建筑';
+  const line = document.createElement('p');
+  line.textContent = `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`;
+  inspect.replaceChildren(title, line);
 }
 
 function presetsFor(bounds) {
@@ -435,65 +337,28 @@ async function boot() {
     scene.add(trainMesh.mesh, trainMesh.windows);
   }
   running = true;
-  applySun();
+  applySun(true);
 
   // Street traffic waits for the road graph, which the worker fetches and
   // parses itself behind the first frames.
   await new Promise((resolve) => requestAnimationFrame(resolve));
-  streetWorker = new Worker(new URL('./sim/worker.js', import.meta.url), { type: 'module' });
-  streetWorker.onmessage = (event) => {
-    const msg = event.data;
-    if (msg.type === 'error') {
-      stopStreets(msg.message);
-    } else if (msg.type === 'ready') {
-      streamer.paintRoads({ segments: msg.segments });
-      streetCount = msg.cars;
-      if (msg.cars) {
-        cars = createCarFleet(msg.cars);
-        scene.add(cars.body, cars.glass, cars.lamps);
-      }
-      if (msg.people) {
-        people = createPersonFleet(msg.people);
-        scene.add(people.mesh, people.legs, people.heads);
-      }
-      applySun();
-      // One zero-length step so parked traffic shows even with ?traffic=0.
-      requestStreets(0);
-    } else if (msg.type === 'poses') {
-      // The previous buffers go back to the worker on the next request.
-      streetSpare = { cars: streetPoses.cars.length ? streetPoses.cars : null, people: streetPoses.people.length ? streetPoses.people : null };
-      streetPoses = { cars: msg.cars, people: msg.people };
-      streetBusy = false;
-      streetFresh = true;
-    }
-  };
-  // A script error inside the worker would otherwise leave streetBusy set
-  // and the traffic frozen without a word.
-  streetWorker.onerror = (event) => stopStreets(event.message || 'worker error');
-  streetWorker.postMessage({ type: 'init', url: new URL(`${city.root}roads.json`, location.href).href });
-  applySun();
+  streets.start(new URL(`${city.root}roads.json`, location.href).href);
+  applySun(true);
 }
 
-timeInput.addEventListener('input', () => { hour = Number(timeInput.value); applySun(); });
+// The frame loop picks up a new hour, so the shadow redraw is not lost.
+timeInput.addEventListener('input', () => { hour = Number(timeInput.value); });
 document.querySelector('#now').addEventListener('click', () => {
   hour = shanghaiNow();
   timeInput.value = String(hour);
-  applySun();
 });
 document.querySelector('#night').addEventListener('click', () => {
   hour = hour > 16 || hour < 6 ? 10.5 : 21;
   timeInput.value = String(hour);
-  applySun();
 });
 trafficBox.addEventListener('change', () => { trafficOn = trafficBox.checked; });
 trainsBox.addEventListener('change', () => { trainsOn = trainsBox.checked; });
 
-window.addEventListener('keydown', (event) => {
-  keys.add(event.key.toLowerCase());
-  if (event.key.toLowerCase() === 'n') document.querySelector('#night').click();
-  if ([' ', 'arrowup', 'arrowdown'].includes(event.key.toLowerCase())) event.preventDefault();
-});
-window.addEventListener('keyup', (event) => keys.delete(event.key.toLowerCase()));
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
@@ -514,6 +379,9 @@ renderer.domElement.addEventListener('pointerup', (event) => {
   else inspect.hidden = true;
 });
 
+const _pose = {};
+const _trainPoses = [];
+const trainDummy = new THREE.Object3D();
 const clock = new THREE.Timer();
 let streamTimer = 0;
 applySun();
@@ -528,9 +396,9 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(0.05, clock.getDelta());
   cityUniforms.uTime.value += dt;
   const moved = controls.update();
-  moveTarget(dt);
+  keyboard.move(dt);
   blockCamera();
-  if (keys.size || moved) motionHold = 0.35;
+  if (keyboard.active || moved) motionHold = 0.35;
   else motionHold = Math.max(0, motionHold - dt);
   const interactive = motionHold > 0;
   const wasMotion = motionOn;
@@ -546,42 +414,29 @@ renderer.setAnimationLoop(() => {
     }
     const simDt = motionOn ? dt * 2 : dt;
     const simStep = !motionOn || (frame & 1) === 0;
-    if (trafficOn && simStep) requestStreets(simDt);
+    if (trafficOn && simStep) streets.request(simDt);
     if (boats && trafficOn) stepBoats(boats, dt);
     if (trainsOn) stepTrains(trainList, dt);
     // Repack only when the worker has delivered new poses.
-    if (streetFresh) {
-      if (cars) packCars();
-      if (people) packPeople();
-      streetFresh = false;
-    }
+    streets.pack(camera.position);
     if (boatMesh && boats) {
-      boats.forEach((boat, i) => {
-        const pose = boatPose(boat);
+      const meshes = [boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake];
+      for (let i = 0; i < boats.length; i++) {
+        const pose = boatPose(boats[i], _pose);
         const boatScale = 0.78 + (i % 5) * 0.11;
+        // One matrix per boat, shared by its four parts.
         setVehicleMatrix(boatMesh.body, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
-        setVehicleMatrix(boatMesh.glass, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
-        setVehicleMatrix(boatMesh.lamps, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
-        setVehicleMatrix(boatMesh.wake, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
-      });
-      boatMesh.body.instanceMatrix.needsUpdate = true;
-      boatMesh.glass.instanceMatrix.needsUpdate = true;
-      boatMesh.lamps.instanceMatrix.needsUpdate = true;
-      boatMesh.wake.instanceMatrix.needsUpdate = true;
+        for (let k = 1; k < meshes.length; k++) meshes[k].setMatrixAt(i, boatMesh.dummy.matrix);
+      }
+      for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
     }
     if (trainMesh) {
       let cursor = 0;
-      for (const train of trainList) {
-        for (const pose of trainPoses(train)) {
-          const yaw = yawFromHeading(pose.dx, pose.dz);
-          trainMesh.mesh.dummy = trainMesh.mesh.dummy || new THREE.Object3D();
-          const dummy = cars?.dummy || trainMesh.mesh.dummy;
-          dummy.position.set(pose.x, pose.y, pose.z);
-          dummy.rotation.set(0, yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          trainMesh.mesh.setMatrixAt(cursor, dummy.matrix);
-          trainMesh.windows.setMatrixAt(cursor, dummy.matrix);
+      for (let t = 0; t < trainList.length; t++) {
+        _trainPoses[t] = trainPoses(trainList[t], _trainPoses[t]);
+        for (const pose of _trainPoses[t]) {
+          setVehicleMatrix(trainMesh.mesh, cursor, trainDummy, pose.x, pose.y, pose.z, pose.dx, pose.dz);
+          trainMesh.windows.setMatrixAt(cursor, trainDummy.matrix);
           cursor += 1;
         }
       }
@@ -592,7 +447,7 @@ renderer.setAnimationLoop(() => {
     if (statsTimer > 0.5) {
       statsTimer = 0;
       const phase = env.night < 0.35 ? '白天' : env.dark < 0.75 ? '黄昏' : '夜晚';
-      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streetCount} · 列车 ${trainList.length}`;
+      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}`;
     }
     if (streamer.loadedCount !== shadowTiles) {
       shadowTiles = streamer.loadedCount;
@@ -601,7 +456,10 @@ renderer.setAnimationLoop(() => {
   }
   if (applySun() || tilesDirty) shadowPending = true;
   shadowWait = Math.max(0, shadowWait - dt);
-  if (!interactive && (wasMotion || (shadowWait <= 0 && shadowPending))) {
+  // Until the first shadow pass the sun has no shadow map, and every lit
+  // material would sample an unbound depth texture (a GL error per draw).
+  if (!env.sun.shadow.map) renderer.shadowMap.needsUpdate = true;
+  else if (!interactive && (wasMotion || (shadowWait <= 0 && shadowPending))) {
     renderer.shadowMap.needsUpdate = true;
     tilesDirty = false;
     shadowPending = false;

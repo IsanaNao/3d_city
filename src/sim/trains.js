@@ -61,11 +61,14 @@ export function stepTrains(trains, dt) {
   }
 }
 
-export function trainPoses(train) {
+// One pose per carriage. Pass `out` (an array kept between frames) to reuse
+// the pose objects instead of allocating them every frame.
+export function trainPoses(train, out = []) {
   const gap = 18;
-  const poses = [];
-  for (let i = 0; i < train.line.carriages; i++) {
-    poses.push(samplePath(train.line.path, train.dist - (i + 0.5) * gap));
+  const n = train.line.carriages;
+  for (let i = 0; i < n; i++) {
+    out[i] = samplePath(train.line.path, train.dist - (i + 0.5) * gap, out[i]);
   }
-  return poses;
+  out.length = n;
+  return out;
 }

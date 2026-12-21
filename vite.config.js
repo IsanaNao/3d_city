@@ -55,7 +55,23 @@ export default defineConfig({
   }],
   server: { host: '127.0.0.1', port: 4317, strictPort: true },
   preview: { host: '127.0.0.1', port: 4317, strictPort: true },
-  build: { target: 'es2022' },
+  build: {
+    target: 'es2022',
+    // three.js alone is ~650 kB minified and cannot be split further.
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        // three.js and the post-processing stack change far less often than
+        // the city code; separate chunks stay cached across deploys.
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/three/')) return 'three';
+          if (id.includes('/postprocessing/') || id.includes('/n8ao/')) return 'post';
+          return 'vendor';
+        },
+      },
+    },
+  },
   // The traffic worker imports shared modules; module workers keep them as imports.
   worker: { format: 'es' },
 });

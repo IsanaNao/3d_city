@@ -1,4 +1,4 @@
-import { BFLAG, KIND, LAND, ROAD, ROOF } from '../../src/shared/kinds.js';
+import { BFLAG, LAND, ROAD, ROOF } from '../../src/shared/kinds.js';
 import { classifyKind, parseMetres, resolveVertical, roofColour, wallColor } from '../../src/shared/heights.js';
 import { hashString } from '../../src/shared/rng.js';
 import {
