@@ -152,17 +152,22 @@ export function stepBoats(boats, dt) {
   }
 }
 
-export function boatPose(boat) {
-  if (!boat.path) return { x: boat.x, y: boat.y, z: boat.z, dx: 0, dz: boat.dir || 1 };
-  const pose = samplePath(boat.path, boat.dist);
+const _boatPath = {};
+
+// Pass `out` to reuse one pose object per boat across frames.
+export function boatPose(boat, out = {}) {
+  if (!boat.path) {
+    out.x = boat.x; out.y = boat.y; out.z = boat.z; out.dx = 0; out.dz = boat.dir || 1;
+    return out;
+  }
+  const pose = samplePath(boat.path, boat.dist, _boatPath);
   const len = Math.hypot(pose.dx, pose.dz) || 1;
   const nx = -pose.dz / len;
   const nz = pose.dx / len;
-  return {
-    x: pose.x + nx * boat.offset,
-    y: boat.y,
-    z: pose.z + nz * boat.offset,
-    dx: pose.dx * boat.dir,
-    dz: pose.dz * boat.dir,
-  };
+  out.x = pose.x + nx * boat.offset;
+  out.y = boat.y;
+  out.z = pose.z + nz * boat.offset;
+  out.dx = pose.dx * boat.dir;
+  out.dz = pose.dz * boat.dir;
+  return out;
 }

@@ -81,7 +81,10 @@ npm run dev
 
 ```bash
 npm test
+npm run lint
 ```
+
+GitHub Actions 在每次推送到 `main` 和每个 PR 上跑 `lint`、`test` 和 `build`（Node 20 与 24）。
 
 ## 静态部署
 
@@ -96,10 +99,13 @@ npm run preview
 
 ```
 index.html              页面骨架
-src/main.js             Three.js 场景、昼夜、交通循环
+src/main.js             Three.js 场景、昼夜、主循环
+src/app/                路面交通的主线程一侧（向 Worker 要步进、打包实例）、键盘移动
 src/world/              瓦片流式加载、立面/地面/水面/天空着色器、光照环境、后处理、路灯光照贴图、江面镜像、车辆
+src/world/tileworker.js 瓦片 Worker：下载、解码并生成网格，结果以 typed array 交回主线程
+src/world/landmarks/    手写地标：明珠（pearl）、陆家嘴与北外滩塔楼（towers）、外滩老楼（bund）、共用材质（common）
 src/sim/                右侧通行、信号灯、跟车、地铁
-src/shared/             投影、二进制瓦片、建筑高度、网格生成（浏览器和 Node 共用）
+src/shared/             投影、二进制瓦片、建筑高度、网格生成、瓦片构建（浏览器、Worker 和 Node 共用，不依赖 three.js）
 tools/pipeline/         下载、几何裁剪、路网、编译
 tools/assets/           CC0 照片纹理的下载与 KTX2 打包
 tools/tests/            格式、几何、交通、纹理和编译测试

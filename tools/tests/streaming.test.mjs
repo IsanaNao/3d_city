@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { embankmentSegments, hardBankHash } from '../../src/shared/bank.js';
+import { makeProjection } from '../../src/shared/geo.js';
+import { LAND, PROP } from '../../src/shared/kinds.js';
+import { buildBuildingGeometry } from '../../src/shared/meshbuild.js';
+import { buildTile, stripBankDrape, tileContext, tileTransferables } from '../../src/shared/tilebuild.js';
+import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
+import { pathFromFlat, samplePath } from '../../src/sim/path.js';
+import { trainPoses } from '../../src/sim/trains.js';
+import { compileDataset } from '../pipeline/compile.mjs';
+
+// The linear scan samplePath used before it bisected.
+function sampleLinear(path, dist) {
+  const length = path.length || 1;
+  let d = dist % length;
+  if (d < 0) d += length;
+  let i = 1;
+  while (i < path.cum.length - 1 && path.cum[i] < d) i += 1;
+  const i1 = Math.min(path.pts.length - 1, Math.max(1, i));
+  const i0 = i1 - 1;
+  const span = (path.cum[i1] - path.cum[i0]) || 1;
+  const t = Math.max(0, Math.min(1, (d - path.cum[i0]) / span));
+  const a = path.pts[i0];
+  const b = path.pts[i1];
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, dx: b.x - a.x, dz: b.z - a.z };
+}
+
+test('bisected path sampling matches the linear scan, wrapping and at vertices', () => {
+  const flat = [];
+  let x = 0;
+  for (let i = 0; i < 400; i++) {
+    x += 1 + (i % 7);
+    flat.push(x, i % 3, Math.sin(i) * 20);
+  }
+  // A repeated vertex gives a zero-length span.
+  flat.push(x, 0, flat.at(-1));
+  const path = pathFromFlat(flat);
+  const dists = [0, -5, path.length, path.length * 2.5, ...path.cum.slice(0, 50)];
+  for (let k = 0; k < 500; k++) dists.push((k * 7.31) % (path.length * 1.3) - 40);
+  const out = {};
+  for (const d of dists) {
+    assert.deepEqual(samplePath(path, d), sampleLinear(path, d), `dist ${d}`);
+    assert.equal(samplePath(path, d, out), out);
+  }
+});
+
+test('train poses can reuse their array and pose objects', () => {
+  const path = pathFromFlat([0, 0, 0, 500, 0, 0]);
+  const train = { line: { path, carriages: 4 }, dist: 200 };
+  const first = trainPoses(train);
+  const kept = first[0];
+  const again = trainPoses(train, first);
+  assert.equal(again, first);
+  assert.equal(again[0], kept);
+  assert.equal(again.length, 4);
+  assert.ok(Math.abs(again[0].x - 191) < 1e-9);
+});
+
+test('the bank hash finds points beside a flood wall and nowhere else', () => {
+  const segments = embankmentSegments([{ points: [{ x: 0, z: 0 }, { x: 200, z: 0 }], width: 10 }]);
+  const onBank = hardBankHash(segments);
+  assert.equal(onBank(100, 5), true);
+  assert.equal(onBank(100, 30), false);
+  assert.equal(onBank(100, 30, 25), true);
+  assert.equal(onBank(-60, 0), false);
+});
+
+test('park faces on the promenade are trimmed from the land sheet', () => {
+  const tri = (x, z) => [x, 4, z, x + 2, 4, z, x, 4, z + 2];
+  const position = Float32Array.from([...tri(100, 0), ...tri(100, 80)]);
+  const normal = new Float32Array(position.length).fill(0);
+  const color = new Float32Array(position.length).fill(0.5);
+  const onBank = hardBankHash(embankmentSegments([{ points: [{ x: 0, z: 0 }, { x: 200, z: 0 }], width: 10 }]));
+  const kept = stripBankDrape({ position, normal, color }, onBank, 0);
+  assert.equal(kept.position.length, 9);
+  assert.equal(kept.position[2], 80);
+  assert.ok(kept.position instanceof Float32Array);
+});
+
+test('a tile built for the worker carries the same building mesh as the main-thread path', () => {
+  const origin = [121.5, 31.24];
+  const proj = makeProjection(origin[0], origin[1]);
+  const ll = (x, z) => {
+    const [lon, lat] = proj.unproject(x, z);
+    return { lon, lat };
+  };
+  const way = (id, tags, coords) => ({ type: 'way', id, tags, geometry: coords.map(([x, z]) => ll(x, z)) });
+  const square = (x0, z0, x1, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1], [x0, z0]];
+  const elements = [
+    way(1, { building: 'office', name: '<b>办公楼</b>', height: '40' }, square(-40, -20, -10, 16)),
+    way(2, { building: 'residential', 'building:levels': '12' }, square(20, -60, 50, -30)),
+    way(3, { highway: 'primary', lanes: '4' }, [[-120, 30], [120, 30]]),
+    way(5, { natural: 'water' }, square(60, -70, 110, 70)),
+    way(6, { leisure: 'park' }, square(-90, -70, -50, -30)),
+  ];
+  const grid = { originX: -400, originZ: -400, step: 40, cols: 20, rows: 20, heights: new Float32Array(400).fill(5) };
+  const area = {
+    id: 'test', name: '测试', bbox: { south: 31.235, west: 121.494, north: 31.245, east: 121.506 }, origin, terrainStep: 40,
+  };
+  const city = compileDataset({ area, elements, grid, demSource: 'flat test' });
+  const ctx = tileContext({ grid: city.terrain, waterLevel: city.manifest.waterLevel, segments: embankmentSegments(city.manifest.embankments) });
+  let sawBuilding = false;
+  let sawWater = false;
+  for (const tile of city.tiles.values()) {
+    const bytes = encodeTile(tile);
+    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const built = buildTile(buffer.slice(0), ctx);
+    const direct = buildBuildingGeometry(decodeTile(buffer).buildings);
+    assert.equal(built.info.length, decodeTile(buffer).buildings.length);
+    if (direct.position.length) {
+      sawBuilding = true;
+      assert.deepEqual(built.building.position, direct.position);
+      assert.deepEqual(built.building.aWall, direct.wall);
+      assert.deepEqual(built.building.aId, direct.id);
+    } else {
+      assert.equal(built.building, null);
+    }
+    if (built.water) {
+      sawWater = true;
+      for (let i = 1; i < built.water.position.length; i += 3) assert.equal(built.water.position[i], city.manifest.waterLevel);
+    }
+    for (const name of ['trees', 'lights', 'lamps', 'signs', 'blocks', 'cupolas']) assert.ok(Array.isArray(built.props[name]));
+    assert.ok(built.props.trees.every((p) => p.kind === PROP.TREE));
+    // Every transferable is a distinct buffer, so postMessage accepts the list.
+    const list = tileTransferables(built);
+    assert.equal(new Set(list).size, list.length);
+    assert.ok(list.every((b) => b instanceof ArrayBuffer));
+  }
+  assert.ok(sawBuilding);
+  assert.ok(sawWater);
+  assert.ok([...city.tiles.values()].some((t) => t.land.some((f) => f.kind === LAND.PARK || f.kind !== LAND.WATER)));
+});

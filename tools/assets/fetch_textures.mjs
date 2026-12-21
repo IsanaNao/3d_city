@@ -10,7 +10,7 @@ import { unzipSync } from 'fflate';
 import {
   FACADE_LAYERS, GROUND_LAYERS, LICENSE_URL, SOURCES, TEXTURE_SIZE, WALL_LAYERS, textureFiles,
 } from '../../src/shared/textures.js';
-import { srgbToLinear, resizeWrap, linearMean, packFacade } from './image.mjs';
+import { resizeWrap, linearMean, packFacade } from './image.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const CACHE = path.join(ROOT, 'data/textures');

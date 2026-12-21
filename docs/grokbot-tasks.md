@@ -1,5 +1,7 @@
 # 交给 grokbot 的任务
 
+> 这些任务已在 2026-10-25 合并。之后 `src/world/landmarks.js` 拆进了 `src/world/landmarks/`（`magnolia`、`shanghai` 等在 `towers.js`，明珠在 `pearl.js`），交通已移进 Worker。下文保留当时的路径。
+
 每个任务都可以单独交出去，彼此不改同一个文件（第 2、3 条都在 `src/world/landmarks.js`，但改的是不同函数，**请先后做，不要同时做**）。下面「公共说明」每个任务都要带上。
 
 ## 公共说明（每个任务都附上）

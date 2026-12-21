@@ -419,16 +419,5 @@ export function syncEmbankmentNight(night) {
   wallMat.emissiveIntensity = night * 0.08;
 }
 
-export function embankmentSegments(lines) {
-  const out = [];
-  for (const line of lines || []) {
-    const pts = line.points || [];
-    const width = line.width || 24;
-    for (let i = 1; i < pts.length; i++) {
-      out.push({
-        ax: pts[i - 1].x, az: pts[i - 1].z, bx: pts[i].x, bz: pts[i].z, width,
-      });
-    }
-  }
-  return out;
-}
+// Kept here for callers that import it from the embankment module.
+export { embankmentSegments } from '../shared/bank.js';
