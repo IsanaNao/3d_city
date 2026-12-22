@@ -25,8 +25,6 @@ const TREE_RANGE = 2200;
 // Tiles in flight at once. More only queues bytes behind each other and
 // makes the far ones arrive before the near ones.
 const MAX_INFLIGHT = 6;
-// Tile workers. Each holds a copy of the terrain grid for draping land.
-const WORKERS = Math.max(1, Math.min(2, (globalThis.navigator?.hardwareConcurrency || 2) - 1));
 
 function setAttr(geo, name, array, size) {
   geo.setAttribute(name, new THREE.BufferAttribute(array, size));
@@ -163,18 +161,38 @@ export async function loadCity(area, base) {
 function createTileLoader(onTile, onFailed) {
   const pool = [];
   const owner = new Map();
+  let contextData = null;
   let ctx = null;
   let next = 0;
+
+  function retire(worker, event) {
+    const index = pool.indexOf(worker);
+    if (index < 0) return;
+    pool.splice(index, 1);
+    worker.terminate();
+    console.warn('Tile worker stopped:', event.message || event.type);
+    // Release only this worker's slots. The next view update reschedules
+    // still-wanted tiles on surviving workers or the main thread.
+    for (const [key, active] of owner) {
+      if (active !== worker) continue;
+      owner.delete(key);
+      onFailed(key, true, '');
+    }
+  }
+
   try {
-    for (let i = 0; i < WORKERS; i++) {
+    // Each worker holds a copy of the terrain grid for draping land.
+    const count = Math.max(1, Math.min(2, (globalThis.navigator?.hardwareConcurrency || 2) - 1));
+    for (let i = 0; i < count; i++) {
       const worker = new Worker(new URL('./tileworker.js', import.meta.url), { type: 'module' });
       worker.onmessage = (event) => {
         const msg = event.data;
+        if (owner.get(msg.key) !== worker) return;
         owner.delete(msg.key);
         if (msg.type === 'tile') onTile(msg.key, msg.result);
         else onFailed(msg.key, msg.cancelled, msg.message);
       };
-      worker.onerror = (event) => console.warn('Tile worker error:', event.message);
+      worker.onerror = worker.onmessageerror = (event) => retire(worker, event);
       pool.push(worker);
     }
   } catch (error) {
@@ -185,13 +203,10 @@ function createTileLoader(onTile, onFailed) {
   const local = new Map();
   return {
     init(city) {
-      if (pool.length) {
-        for (const worker of pool) {
-          worker.postMessage({ type: 'init', ...city, grid: { ...city.grid, heights: city.grid.heights.slice() } });
-        }
-      } else {
-        ctx = tileContext(city);
-      }
+      contextData = city;
+      // Structured cloning already copies the terrain, leaving the original
+      // available for a late fallback if a worker fails to load.
+      for (const worker of pool) worker.postMessage({ type: 'init', ...city });
     },
     request(key, url) {
       if (pool.length) {
@@ -200,6 +215,7 @@ function createTileLoader(onTile, onFailed) {
         worker.postMessage({ type: 'tile', key, url });
         return;
       }
+      ctx ??= tileContext(contextData);
       const abort = new AbortController();
       local.set(key, abort);
       fetch(url, { signal: abort.signal })
@@ -236,6 +252,7 @@ export function createStreamer({ scene, getView }) {
   let waterCount = 0;
   const loaded = new Map();
   const loading = new Set();
+  const retries = new Map();
   // Wanted tiles not yet requested, nearest first.
   let queue = [];
   let wanted = new Set();
@@ -363,6 +380,7 @@ export function createStreamer({ scene, getView }) {
   }
 
   function attach(key, tile) {
+    retries.delete(key);
     loading.delete(key);
     // The camera may have moved on while the tile was in flight.
     if (!wanted.has(key) || loaded.has(key)) {
@@ -382,7 +400,14 @@ export function createStreamer({ scene, getView }) {
 
   function failed(key, cancelled, message) {
     loading.delete(key);
-    if (!cancelled) console.warn(message);
+    if (!cancelled && wanted.has(key)) {
+      // Retry from update(), without occupying a slot or keeping timers
+      // alive for tiles that have scrolled out of view.
+      const previous = retries.get(key);
+      const delay = previous ? Math.min(60000, previous.delay * 2) : 1000;
+      retries.set(key, { delay, at: performance.now() + delay });
+      console.warn(message);
+    }
     pump();
   }
 
@@ -504,10 +529,12 @@ export function createStreamer({ scene, getView }) {
       for (const group of loaded.values()) applyDistance(group, camera.position);
       for (const key of [...loaded.keys()]) if (!want.has(key)) unload(key);
       for (const key of loading) if (!want.has(key)) loader.cancel(key);
+      for (const key of retries.keys()) if (!want.has(key)) retries.delete(key);
+      const now = performance.now();
       // Nearest to what the camera looks at first, so the view fills in from the middle.
       const order = [];
       for (const key of want) {
-        if (loaded.has(key) || loading.has(key)) continue;
+        if (loaded.has(key) || loading.has(key) || retries.get(key)?.at > now) continue;
         const [tx, tz] = key.split('_').map(Number);
         const dx = (tx + 0.5) * TILE - target.x;
         const dz = (tz + 0.5) * TILE - target.z;

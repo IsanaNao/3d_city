@@ -417,7 +417,6 @@ renderer.setAnimationLoop(() => {
     if (trafficOn && simStep) streets.request(simDt);
     if (boats && trafficOn) stepBoats(boats, dt);
     if (trainsOn) stepTrains(trainList, dt);
-    // Repack only when the worker has delivered new poses.
     streets.pack(camera.position);
     if (boatMesh && boats) {
       const meshes = [boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake];
