@@ -94,7 +94,11 @@ export function buildRoadGraph(roads, signals) {
   for (const piece of pieces) {
     const length = polylineLength(piece.points);
     if (length < 4) continue;
-    const offset = Math.max(0.7, Math.min(piece.road.width * 0.26, piece.road.width * 0.5 - 0.55));
+    // Keep the simulated stream on a lane centre rather than a divider.
+    // On a shared single lane keep opposing traffic to the right.
+    const { lanes = 2, width, oneway } = piece.road;
+    const tracks = oneway ? lanes : Math.max(2, lanes);
+    const offset = width * ((Math.floor(tracks * 0.75) + 0.5) / tracks - 0.5);
     const lane = offsetPolyline(piece.points, offset);
     const flat = [];
     for (let i = 0; i < lane.length; i++) flat.push(lane[i][0], piece.y[i] ?? piece.y[piece.y.length - 1], lane[i][1]);
