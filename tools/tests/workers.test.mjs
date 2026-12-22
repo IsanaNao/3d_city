@@ -126,3 +126,39 @@ test('surviving worker keeps its tiles and takes over only the lost work', async
   assert.equal(requests().length, 4, 'cancelled requests should not back off');
   assert.equal(stream.loadingCount, 2);
 });
+
+test('shader warm-up compiles each view in its own render state and restores it before yielding', async (t) => {
+  const { warmShaders } = await import('../../src/app/warmup.js');
+  t.mock.method(console, 'warn', () => {});
+  const canvasPlanes = [];
+  const calls = [];
+  let release;
+  const done = new Promise((resolve) => { release = resolve; });
+  const renderer = {
+    target: null,
+    clippingPlanes: canvasPlanes,
+    getRenderTarget() { return this.target; },
+    setRenderTarget(target) { this.target = target; },
+    compileAsync(scene, camera) {
+      calls.push({ camera, target: this.target, planes: this.clippingPlanes.length });
+      return done;
+    },
+  };
+  const scene = new Scene();
+  const main = new PerspectiveCamera();
+  const mirror = new PerspectiveCamera();
+  const warming = warmShaders(renderer, scene, [{ camera: main }, { camera: mirror, clipped: true }]);
+  // Restored synchronously, while the compiles are still running.
+  assert.equal(renderer.target, null);
+  assert.equal(renderer.clippingPlanes, canvasPlanes);
+  assert.deepEqual(calls.map((c) => [c.camera, c.planes]), [[main, 0], [mirror, 1]]);
+  assert.ok(calls.every((c) => c.target?.isRenderTarget), 'scene passes compile for a linear render target');
+  release();
+  await warming;
+
+  // A renderer that throws mid-way still gets its state back.
+  renderer.compileAsync = () => { throw new Error('lost context'); };
+  await warmShaders(renderer, scene, [{ camera: mirror, clipped: true }]);
+  assert.equal(renderer.target, null);
+  assert.equal(renderer.clippingPlanes, canvasPlanes);
+});
