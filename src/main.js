@@ -36,10 +36,6 @@ const trainsBox = document.querySelector('#trains');
 
 installSkyLight();
 const renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, powerPreference: 'high-performance' });
-// Reading a program's info log waits for the driver to finish compiling it,
-// which stalls the frame each time a new material first draws. The shaders
-// are checked in development; a release build lets compiles run in parallel.
-renderer.debug.checkShaderErrors = import.meta.env.DEV;
 const idleDpr = Math.min(window.devicePixelRatio || 1, 1.5);
 renderer.setPixelRatio(idleDpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
