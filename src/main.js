@@ -8,7 +8,7 @@ import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains
 import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/materials.js';
 import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
-import { LampLight } from './world/lamplight.js';
+import { LampLight, lampWarmScene } from './world/lamplight.js';
 import { DETAIL_LAYER, WaterMirror, WATER_LAYER } from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
@@ -333,6 +333,7 @@ async function boot() {
   warmShaders(renderer, scene, [
     { camera },
     ...(mirror.enabled ? [{ camera: mirror.camera, clipped: true }] : []),
+    { scene: lampWarmScene(), camera: lampLight.camera },
   ]);
 }
 

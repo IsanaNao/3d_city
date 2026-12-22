@@ -147,11 +147,17 @@ test('shader warm-up compiles each view in its own render state and restores it 
   const scene = new Scene();
   const main = new PerspectiveCamera();
   const mirror = new PerspectiveCamera();
-  const warming = warmShaders(renderer, scene, [{ camera: main }, { camera: mirror, clipped: true }]);
+  const lamps = new Scene();
+  const lampCamera = new PerspectiveCamera();
+  const scenes = [];
+  const compile = renderer.compileAsync;
+  renderer.compileAsync = function (s, camera) { scenes.push(s); return compile.call(this, s, camera); };
+  const warming = warmShaders(renderer, scene, [{ camera: main }, { camera: mirror, clipped: true }, { scene: lamps, camera: lampCamera }]);
+  assert.deepEqual(scenes, [scene, scene, lamps]);
   // Restored synchronously, while the compiles are still running.
   assert.equal(renderer.target, null);
   assert.equal(renderer.clippingPlanes, canvasPlanes);
-  assert.deepEqual(calls.map((c) => [c.camera, c.planes]), [[main, 0], [mirror, 1]]);
+  assert.deepEqual(calls.map((c) => [c.camera, c.planes]), [[main, 0], [mirror, 1], [lampCamera, 0]]);
   assert.ok(calls.every((c) => c.target?.isRenderTarget), 'scene passes compile for a linear render target');
   release();
   await warming;
