@@ -7,15 +7,44 @@ import { TILE, tileKey } from '../shared/geo.js';
 // The hand-built landmarks merge into a few meshes of tens of thousands of
 // triangles each; a plain raycast through the Pearl tested every one of them
 // on each frame the camera moved nearby. Those meshes get a bounding volume
-// hierarchy, built one mesh per idle slice so start-up does not stall.
+// hierarchy. A tree takes up to ~45 ms for the largest mesh, so browsers
+// build them in a worker, one mesh at a time; elsewhere (tests, or if the
+// worker fails) they are built in idle slices on this thread.
 // `indirect` leaves the index buffer untouched, so drawing is unchanged.
 const BVH_OPTIONS = { indirect: true };
-const idle = (fn) => {
-  if (typeof requestIdleCallback === 'function') return requestIdleCallback(fn, { timeout: 2000 });
-  const timer = setTimeout(fn, 16);
-  timer?.unref?.();
-  return timer;
-};
+const idle = () => new Promise((resolve) => {
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(resolve, { timeout: 2000 });
+    return;
+  }
+  setTimeout(resolve, 16)?.unref?.();
+});
+
+let useWorker = typeof window !== 'undefined' && typeof Worker === 'function';
+let treeWorker = null;
+
+async function buildTree(geometry) {
+  if (useWorker) {
+    try {
+      if (!treeWorker) {
+        const { GenerateMeshBVHWorker } = await import('three-mesh-bvh/src/workers/GenerateMeshBVHWorker.js');
+        treeWorker = new GenerateMeshBVHWorker();
+      }
+      return await treeWorker.generate(geometry, BVH_OPTIONS);
+    } catch (error) {
+      console.warn('BVH worker unavailable, building on the main thread:', error);
+      useWorker = false;
+      releaseTreeWorker();
+    }
+  }
+  await idle();
+  return new MeshBVH(geometry, BVH_OPTIONS);
+}
+
+function releaseTreeWorker() {
+  treeWorker?.dispose();
+  treeWorker = null;
+}
 
 export function createCollisionIndex() {
   const cells = new Map();
@@ -30,21 +59,29 @@ export function createCollisionIndex() {
   const pending = [];
   let building = false;
 
-  function buildNext() {
-    building = false;
+  // One tree at a time, in order; a mesh removed meanwhile is skipped and a
+  // tree that finishes after its mesh left is dropped.
+  async function drain() {
     while (pending.length) {
-      const mesh = pending.shift();
-      if (!mesh.userData.collisionIndexed || mesh.geometry.boundsTree) continue;
-      mesh.geometry.boundsTree = new MeshBVH(mesh.geometry, BVH_OPTIONS);
-      break;
+      const mesh = pending[0];
+      if (mesh.userData.collisionIndexed && !mesh.geometry.boundsTree) {
+        try {
+          const tree = await buildTree(mesh.geometry);
+          if (mesh.userData.collisionIndexed) mesh.geometry.boundsTree = tree;
+        } catch (error) {
+          console.warn('Collision tree failed; this model keeps the plain raycast:', error);
+        }
+      }
+      pending.shift();
     }
-    if (pending.length) schedule();
+    releaseTreeWorker();
+    building = false;
   }
 
   function schedule() {
     if (building) return;
     building = true;
-    idle(buildNext);
+    drain();
   }
 
   function visitCells(box, visit) {

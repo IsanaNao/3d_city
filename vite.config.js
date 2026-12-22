@@ -72,6 +72,9 @@ export default defineConfig({
       },
     },
   },
+  // three-mesh-bvh starts its BVH worker from a URL next to its own module;
+  // pre-bundling would move the module and break that URL in development.
+  optimizeDeps: { exclude: ['three-mesh-bvh'] },
   // The traffic worker imports shared modules; module workers keep them as imports.
   worker: { format: 'es' },
 });
