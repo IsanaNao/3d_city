@@ -74,8 +74,7 @@ const mirror = new WaterMirror(renderer);
 mirror.enabled = params.get('mirror') !== '0';
 let motionHold = 0;
 let motionOn = false;
-let shadowTiles = -1;
-let tilesDirty = false;
+let shadowRevision = -1;
 let shadowPending = false;
 let shadowWait = 0;
 let statsTimer = 0;
@@ -197,41 +196,21 @@ function applySun(force = false) {
 
 const _lastCam = new THREE.Vector3();
 const _lastTarget = new THREE.Vector3();
-const _moveDir = new THREE.Vector3();
-const _obstacles = [];
 let _haveView = false;
 
 function blockCamera() {
-  _obstacles.length = 0;
-  const picks = streamer.pickables;
-  for (let i = 0; i < picks.length; i++) _obstacles.push(picks[i]);
-  if (streamer.landmarks) _obstacles.push(streamer.landmarks);
-  if (!_haveView || !_obstacles.length) {
-    _haveView = true;
-    _lastCam.copy(camera.position);
-    _lastTarget.copy(controls.target);
-    return;
-  }
-  _moveDir.subVectors(camera.position, _lastCam);
-  const dist = _moveDir.length();
-  if (dist < 0.05) {
-    _lastCam.copy(camera.position);
-    _lastTarget.copy(controls.target);
-    return;
-  }
-  _moveDir.multiplyScalar(1 / dist);
-  raycaster.set(_lastCam, _moveDir);
-  raycaster.near = 0;
-  raycaster.far = dist;
-  const hit = raycaster.intersectObjects(_obstacles, true).find((item) => item.object.visible && item.distance < dist);
-  raycaster.far = Infinity;
-  if (hit) {
-    const keep = Math.max(0, (hit.distance - 2.8) / dist);
-    camera.position.lerpVectors(_lastCam, camera.position, keep);
-    if (controls.target.distanceTo(_lastTarget) > 0.02) {
-      controls.target.lerpVectors(_lastTarget, controls.target, keep);
+  const dist = _lastCam.distanceTo(camera.position);
+  if (_haveView && dist >= 0.05) {
+    const hit = streamer.collision.distance(_lastCam, camera.position);
+    if (hit < dist) {
+      const keep = Math.max(0, (hit - 2.8) / dist);
+      camera.position.lerpVectors(_lastCam, camera.position, keep);
+      if (controls.target.distanceTo(_lastTarget) > 0.02) {
+        controls.target.lerpVectors(_lastTarget, controls.target, keep);
+      }
     }
   }
+  _haveView = true;
   _lastCam.copy(camera.position);
   _lastTarget.copy(controls.target);
 }
@@ -448,19 +427,16 @@ renderer.setAnimationLoop(() => {
       const phase = env.night < 0.35 ? '白天' : env.dark < 0.75 ? '黄昏' : '夜晚';
       statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}`;
     }
-    if (streamer.loadedCount !== shadowTiles) {
-      shadowTiles = streamer.loadedCount;
-      tilesDirty = true;
-    }
   }
-  if (applySun() || tilesDirty) shadowPending = true;
+  // An unload and a load between frames can leave the count unchanged.
+  if (applySun() || streamer.tileRevision !== shadowRevision) shadowPending = true;
   shadowWait = Math.max(0, shadowWait - dt);
   // Until the first shadow pass the sun has no shadow map, and every lit
   // material would sample an unbound depth texture (a GL error per draw).
   if (!env.sun.shadow.map) renderer.shadowMap.needsUpdate = true;
   else if (!interactive && (wasMotion || (shadowWait <= 0 && shadowPending))) {
     renderer.shadowMap.needsUpdate = true;
-    tilesDirty = false;
+    shadowRevision = streamer.tileRevision;
     shadowPending = false;
     shadowWait = 0.35;
   }

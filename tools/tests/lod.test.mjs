@@ -108,3 +108,51 @@ test('a distant block of tiles draws as one merged mesh and splits again up clos
   for (const g of tiles) clusters.remove(g);
   assert.equal(merged().length, 0);
 });
+
+test('a lone mesh stays visible while other parts of its block are merged', () => {
+  const scene = new THREE.Scene();
+  const clusters = createClusters(scene);
+  const a = fakeTile(scene, 0, 0);
+  const b = fakeTile(scene, 1, 0);
+  const road = a.userData.parts.road = new THREE.Mesh(new THREE.PlaneGeometry(10, 10));
+  a.add(road);
+  const eye = new THREE.Vector3(5000, 300, 5000);
+  clusters.add(a, 0, 0);
+  clusters.update(eye);
+  assert.equal(clusters.drawn, 0);
+  assert.ok(a.userData.parts.building.visible);
+  clusters.add(b, 1, 0);
+  clusters.update(eye);
+  assert.ok(road.visible);
+  assert.ok(!a.userData.parts.building.visible);
+  assert.equal(scene.children.filter((m) => m.isMesh).length, 1);
+});
+
+test('unloading drops stale merged geometry immediately, even while the block is near', () => {
+  const scene = new THREE.Scene();
+  const clusters = createClusters(scene);
+  const far = new THREE.Vector3(5000, 300, 5000);
+  const a = fakeTile(scene, 0, 0);
+  const b = fakeTile(scene, 1, 0);
+  clusters.add(a, 0, 0);
+  clusters.add(b, 1, 0);
+  clusters.update(far);
+  const merged = scene.children.find((m) => m.isMesh);
+  let disposed = 0;
+  merged.geometry.addEventListener('dispose', () => disposed++);
+  clusters.update(new THREE.Vector3());
+  scene.remove(b);
+  clusters.remove(b);
+  assert.equal(disposed, 1);
+  assert.ok(!scene.children.includes(merged));
+  clusters.update(far);
+  assert.ok(a.userData.parts.building.visible);
+  assert.equal(clusters.drawn, 0);
+  const replacement = fakeTile(scene, 1, 0);
+  clusters.add(replacement, 1, 0);
+  clusters.update(far);
+  assert.equal(clusters.drawn, 1);
+  clusters.remove(replacement);
+  assert.ok(a.userData.parts.building.visible);
+  assert.equal(clusters.drawn, 0);
+});
