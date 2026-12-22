@@ -125,8 +125,8 @@ const keyboard = createKeyboard({
 });
 const streets = createStreets({
   scene,
-  onReady(segments) {
-    streamer.paintRoads({ segments });
+  onReady(roads) {
+    streamer.paintRoads(roads);
     applySun(true);
   },
 });
@@ -325,7 +325,12 @@ async function boot() {
   // Street traffic waits for the road graph, which the worker fetches and
   // parses itself behind the first frames.
   await new Promise((resolve) => requestAnimationFrame(resolve));
-  streets.start(new URL(`${city.root}roads.json`, location.href).href);
+  const {
+    originX, originZ, step, cols, rows,
+  } = city.terrain;
+  streets.start(new URL(`${city.root}roads.json`, location.href).href, {
+    originX, originZ, step, cols, rows,
+  });
   applySun(true);
 }
 

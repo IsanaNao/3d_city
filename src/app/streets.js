@@ -106,7 +106,9 @@ export function createStreets({ scene, onReady }) {
   return {
     get count() { return count; },
     // The road graph is fetched and parsed by the worker itself.
-    start(url) {
+    // `grid` (the terrain's origin, step and size) lets the worker measure the
+    // road distance field the ground paint needs.
+    start(url, grid = null) {
       try {
         worker = new Worker(new URL('../sim/worker.js', import.meta.url), { type: 'module' });
       } catch (error) {
@@ -129,7 +131,7 @@ export function createStreets({ scene, onReady }) {
             people = createPersonFleet(msg.people);
             scene.add(people.mesh, people.legs, people.heads);
           }
-          onReady?.(msg.segments);
+          onReady?.({ segments: msg.segments, nearRoad: msg.nearRoad });
           // One zero-length step so parked traffic shows even with ?traffic=0.
           busy = false;
           request(0);
@@ -144,7 +146,7 @@ export function createStreets({ scene, onReady }) {
       // A script error inside the worker would otherwise leave `busy` set
       // and the traffic frozen without a word.
       worker.onerror = (event) => stop(event.message || 'worker error');
-      worker.postMessage({ type: 'init', url });
+      worker.postMessage({ type: 'init', url, grid });
     },
     request,
     // Even parked traffic needs culling after a camera move.

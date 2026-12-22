@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { hardBankHash, embankmentSegments, segDist } from '../shared/bank.js';
+import {
+  distanceField, embankmentSegments, hardBankHash, roadNearField, segmentsFromFlat,
+} from '../shared/bank.js';
 import { TILE, tileKey, tileOf } from '../shared/geo.js';
 import { KIND_NAME, PROP } from '../shared/kinds.js';
 import { decodeTerrain, sampleGrid } from '../shared/terrain.js';
@@ -45,36 +47,10 @@ function blockHash(ix, iz) {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 
-// For every grid point, the distance to the nearest segment less its half
-// width, written only within `pad` metres of a segment.
-function distanceField(grid, segments, pad, field) {
-  const { originX, originZ, step, cols, rows } = grid;
-  for (const seg of segments) {
-    const reach = pad + (seg.width || 0);
-    const c0 = Math.max(0, Math.floor((Math.min(seg.ax, seg.bx) - reach - originX) / step));
-    const c1 = Math.min(cols - 1, Math.ceil((Math.max(seg.ax, seg.bx) + reach - originX) / step));
-    const r0 = Math.max(0, Math.floor((Math.min(seg.az, seg.bz) - reach - originZ) / step));
-    const r1 = Math.min(rows - 1, Math.ceil((Math.max(seg.az, seg.bz) + reach - originZ) / step));
-    for (let r = r0; r <= r1; r++) {
-      const z = originZ + r * step;
-      for (let c = c0; c <= c1; c++) {
-        const d = segDist(originX + c * step, z, seg.ax, seg.az, seg.bx, seg.bz) - (seg.width || 0);
-        const i = r * cols + c;
-        if (d < field[i]) field[i] = d;
-      }
-    }
-  }
-  return field;
-}
-
 function roadSegments(roads) {
   const out = [];
   // From the traffic worker: a flat ax az bx bz buffer.
-  if (roads?.segments) {
-    const s = roads.segments;
-    for (let k = 0; k + 3 < s.length; k += 4) out.push({ ax: s[k], az: s[k + 1], bx: s[k + 2], bz: s[k + 3] });
-    return out;
-  }
+  if (roads?.segments) return segmentsFromFlat(roads.segments);
   for (const edge of roads?.edges || []) {
     const p = edge.points;
     if (!p || p.length < 6) continue;
@@ -119,7 +95,9 @@ function terrainSheet(grid, waterLevel, embankments) {
 // patchwork of turf and yards in the blocks; parks and plazas still overlay it.
 function paintTerrain(sheet, roads) {
   const { grid, pos, col, bank, wet } = sheet;
-  const nearRoad = distanceField(grid, roadSegments(roads), 22, new Float32Array(grid.cols * grid.rows).fill(40));
+  // The traffic worker sends this field with its first reply. Measuring it
+  // here took a large share of a frame on a city-sized grid.
+  const nearRoad = roads?.nearRoad?.length === grid.cols * grid.rows ? roads.nearRoad : roadNearField(grid, roadSegments(roads));
   const n = grid.cols * grid.rows;
   for (let i = 0; i < n; i++) {
     const x = pos[i * 3];

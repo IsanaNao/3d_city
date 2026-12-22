@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { embankmentSegments, hardBankHash } from '../../src/shared/bank.js';
+import { distanceField, embankmentSegments, hardBankHash } from '../../src/shared/bank.js';
 import { makeProjection } from '../../src/shared/geo.js';
 import { LAND, PROP } from '../../src/shared/kinds.js';
 import { buildBuildingGeometry } from '../../src/shared/meshbuild.js';
@@ -205,4 +205,48 @@ test('worker bounds and road normals equal what three.js computes on the main th
   assert.deepEqual(b.center, geo.boundingSphere.center.toArray());
   assert.equal(b.radius, geo.boundingSphere.radius);
   assert.equal(boundsOf(new Float32Array(0)), null);
+});
+
+test('the traffic worker sends the road distance field the ground paint used to measure', async (t) => {
+  const origin = [121.5, 31.24];
+  const proj = makeProjection(origin[0], origin[1]);
+  const ll = (x, z) => {
+    const [lon, lat] = proj.unproject(x, z);
+    return { lon, lat };
+  };
+  const way = (id, tags, coords) => ({ type: 'way', id, tags, geometry: coords.map(([x, z]) => ll(x, z)) });
+  const elements = [
+    way(1, { highway: 'primary', lanes: '4' }, [[-150, 30], [150, 30]]),
+    way(2, { highway: 'secondary' }, [[0, -150], [10, 150]]),
+    way(3, { building: 'yes', height: '20' }, [[40, 40], [70, 40], [70, 70], [40, 70], [40, 40]]),
+  ];
+  const grid = { originX: -400, originZ: -400, step: 40, cols: 20, rows: 20, heights: new Float32Array(400).fill(5) };
+  const area = {
+    id: 'test', name: '测试', bbox: { south: 31.235, west: 121.494, north: 31.245, east: 121.506 }, origin, terrainStep: 40,
+  };
+  const city = compileDataset({ area, elements, grid, demSource: 'flat test' });
+  const terrain = city.terrain;
+  // The old main-thread measure: object segments from each edge, no width.
+  const segments = [];
+  for (const edge of city.roads.edges) {
+    const p = edge.points;
+    for (let k = 0; k + 5 < p.length; k += 3) segments.push({ ax: Math.fround(p[k]), az: Math.fround(p[k + 2]), bx: Math.fround(p[k + 3]), bz: Math.fround(p[k + 5]) });
+  }
+  const expected = distanceField(terrain, segments, 22, new Float32Array(terrain.cols * terrain.rows).fill(40));
+  assert.ok(expected.some((d) => d < 22));
+
+  const posted = [];
+  const previous = { self: globalThis.self, fetch: globalThis.fetch };
+  globalThis.self = { postMessage: (data) => posted.push(data) };
+  globalThis.fetch = async () => new Response(JSON.stringify(city.roads));
+  t.after(() => {
+    globalThis.self = previous.self;
+    globalThis.fetch = previous.fetch;
+  });
+  await import(`../../src/sim/worker.js?field=${Date.now()}`);
+  const { originX, originZ, step, cols, rows } = terrain;
+  await globalThis.self.onmessage({ data: { type: 'init', url: 'roads.json', grid: { originX, originZ, step, cols, rows } } });
+  const ready = posted.find((m) => m.type === 'ready');
+  assert.ok(ready, JSON.stringify(posted));
+  assert.deepEqual(ready.nearRoad, expected);
 });
