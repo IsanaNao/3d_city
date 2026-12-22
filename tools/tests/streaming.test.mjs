@@ -4,11 +4,14 @@ import { embankmentSegments, hardBankHash } from '../../src/shared/bank.js';
 import { makeProjection } from '../../src/shared/geo.js';
 import { LAND, PROP } from '../../src/shared/kinds.js';
 import { buildBuildingGeometry } from '../../src/shared/meshbuild.js';
-import { buildTile, stripBankDrape, tileContext, tileTransferables } from '../../src/shared/tilebuild.js';
+import { staticPropArrays } from '../../src/shared/propgeo.js';
+import { boundsOf, buildTile, indexedNormals, stripBankDrape, tileContext, tileTransferables } from '../../src/shared/tilebuild.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { pathFromFlat, samplePath } from '../../src/sim/path.js';
 import { trainPoses } from '../../src/sim/trains.js';
 import { compileDataset } from '../pipeline/compile.mjs';
+import { BoxGeometry, BufferAttribute, BufferGeometry, CylinderGeometry } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // The linear scan samplePath used before it bisected.
 function sampleLinear(path, dist) {
@@ -120,7 +123,7 @@ test('a tile built for the worker carries the same building mesh as the main-thr
       sawWater = true;
       for (let i = 1; i < built.water.position.length; i += 3) assert.equal(built.water.position[i], city.manifest.waterLevel);
     }
-    for (const name of ['trees', 'lights', 'lamps', 'signs', 'blocks', 'cupolas']) assert.ok(Array.isArray(built.props[name]));
+    for (const name of ['trees', 'lights', 'lamps', 'signs', 'cupolas']) assert.ok(Array.isArray(built.props[name]));
     assert.ok(built.props.trees.every((p) => p.kind === PROP.TREE));
     // Every transferable is a distinct buffer, so postMessage accepts the list.
     const list = tileTransferables(built);
@@ -130,4 +133,76 @@ test('a tile built for the worker carries the same building mesh as the main-thr
   assert.ok(sawBuilding);
   assert.ok(sawWater);
   assert.ok([...city.tiles.values()].some((t) => t.land.some((f) => f.kind === LAND.PARK || f.kind !== LAND.WATER)));
+});
+
+// Triangles as sorted, rounded vertex triples (position and normal), each
+// rotated to start at its smallest vertex so winding still counts.
+function triangleSet({ position: p, normal: n, index }) {
+  const v = (k) => [p[k * 3], p[k * 3 + 1], p[k * 3 + 2], n[k * 3], n[k * 3 + 1], n[k * 3 + 2]].map((x) => x.toFixed(3)).join(',');
+  const out = [];
+  for (let i = 0; i < index.length; i += 3) {
+    const t = [v(index[i]), v(index[i + 1]), v(index[i + 2])];
+    const m = t.indexOf([...t].sort()[0]);
+    out.push([t[m], t[(m + 1) % 3], t[(m + 2) % 3]].join('|'));
+  }
+  return out.sort();
+}
+
+test('worker-built rooftop blocks match the three.js boxes and cylinders they replace', () => {
+  const props = [];
+  for (const kind of [PROP.AC, PROP.TANK, PROP.PENTHOUSE, PROP.PIER]) {
+    for (let k = 0; k < 3; k++) props.push({ kind, x: 10 * k, y: 30 + k, z: -5 * k, rot: 0.7 * k, scale: 2 + k, extra: k === 2 && kind === PROP.PIER ? 0 : 3 + k });
+  }
+  props.push({ kind: PROP.TREE, x: 0, y: 0, z: 0, scale: 1 });
+  const geos = [];
+  for (const prop of props) {
+    let geo = null;
+    const box = (w, h, d) => new BoxGeometry(w, h, d).translate(0, h / 2, 0);
+    if (prop.kind === PROP.AC) geo = box(prop.scale * 1.5, prop.extra, prop.scale);
+    else if (prop.kind === PROP.TANK) geo = new CylinderGeometry(prop.scale * 0.55, prop.scale * 0.55, prop.extra, 8).translate(0, prop.extra / 2, 0);
+    else if (prop.kind === PROP.PENTHOUSE) geo = box(prop.scale, prop.extra, prop.scale * 0.72);
+    else if (prop.kind === PROP.PIER) {
+      const h = Math.max(1.2, prop.extra || 4);
+      geo = new CylinderGeometry(0.45, 0.7, h, 6).translate(0, h / 2, 0);
+    }
+    if (!geo) continue;
+    geo.rotateY(prop.rot || 0);
+    geo.translate(prop.x, prop.y, prop.z);
+    geos.push(geo);
+  }
+  const merged = mergeGeometries(geos);
+  const expected = triangleSet({ position: merged.attributes.position.array, normal: merged.attributes.normal.array, index: merged.index.array });
+  const built = staticPropArrays(props);
+  assert.deepEqual(triangleSet(built), expected);
+  assert.equal(staticPropArrays([{ kind: PROP.TREE, x: 0, y: 0, z: 0 }]), null);
+});
+
+test('worker bounds and road normals equal what three.js computes on the main thread', () => {
+  // A bent, uneven strip with shared vertices, like a road ribbon.
+  const position = [];
+  const index = [];
+  for (let i = 0; i < 40; i++) {
+    const x = i * 3.7;
+    const z = Math.sin(i * 0.4) * 9;
+    position.push(x, 4 + (i % 5) * 0.13, z - 2.5, x + 0.4, 4.2 + (i % 3) * 0.07, z + 2.5);
+    if (i) {
+      const a = (i - 1) * 2;
+      index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+  const pos = Float32Array.from(position);
+  const idx = Uint32Array.from(index);
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(pos, 3));
+  geo.setIndex(new BufferAttribute(idx, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  assert.deepEqual(indexedNormals(pos, idx), geo.getAttribute('normal').array);
+  const b = boundsOf(pos);
+  assert.deepEqual(b.min, geo.boundingBox.min.toArray());
+  assert.deepEqual(b.max, geo.boundingBox.max.toArray());
+  assert.deepEqual(b.center, geo.boundingSphere.center.toArray());
+  assert.equal(b.radius, geo.boundingSphere.radius);
+  assert.equal(boundsOf(new Float32Array(0)), null);
 });

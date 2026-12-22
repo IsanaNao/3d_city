@@ -31,6 +31,14 @@ function setAttr(geo, name, array, size) {
   geo.setAttribute(name, new THREE.BufferAttribute(array, size));
 }
 
+// Bounds measured in the tile worker; three.js would otherwise walk every
+// vertex on the main thread for culling, picking and collision.
+function setBounds(geo, b) {
+  if (!b) return;
+  geo.boundingBox = new THREE.Box3(new THREE.Vector3().fromArray(b.min), new THREE.Vector3().fromArray(b.max));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(b.center), b.radius);
+}
+
 function blockHash(ix, iz) {
   let n = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
   n = Math.imul(n ^ (n >>> 13), 1274126177);
@@ -293,6 +301,7 @@ export function createStreamer({ scene, getView }) {
       setAttr(geo, 'aKind', b.aKind, 1);
       setAttr(geo, 'aId', b.aId, 1);
       setAttr(geo, 'aWall', b.aWall, 3);
+      setBounds(geo, tile.bounds.building);
       const mesh = new THREE.Mesh(geo, buildingMat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -305,6 +314,7 @@ export function createStreamer({ scene, getView }) {
       setAttr(geo, 'position', tile.land.position, 3);
       setAttr(geo, 'normal', tile.land.normal, 3);
       setAttr(geo, 'color', tile.land.color, 3);
+      setBounds(geo, tile.bounds.land);
       const mesh = new THREE.Mesh(geo, groundMat);
       mesh.receiveShadow = true;
       mesh.layers.set(DETAIL_LAYER);
@@ -315,6 +325,7 @@ export function createStreamer({ scene, getView }) {
       const geo = new THREE.BufferGeometry();
       setAttr(geo, 'position', tile.water.position, 3);
       setAttr(geo, 'normal', tile.water.normal, 3);
+      setBounds(geo, tile.bounds.water);
       const mesh = new THREE.Mesh(geo, waterMat);
       mesh.layers.set(WATER_LAYER);
       group.add(mesh);
@@ -328,8 +339,9 @@ export function createStreamer({ scene, getView }) {
       setAttr(geo, 'aRoad', r.road, 2);
       setAttr(geo, 'aCls', r.cls, 1);
       setAttr(geo, 'aFlags', r.flags, 1);
+      setAttr(geo, 'normal', r.normal, 3);
       geo.setIndex(new THREE.BufferAttribute(r.index, 1));
-      geo.computeVertexNormals();
+      setBounds(geo, tile.bounds.road);
       const mesh = new THREE.Mesh(geo, roadMat);
       mesh.receiveShadow = true;
       mesh.layers.set(DETAIL_LAYER);
@@ -337,7 +349,7 @@ export function createStreamer({ scene, getView }) {
       parts.road = mesh;
     }
     const {
-      trees, lights, lamps, signs, blocks, cupolas,
+      trees, lights, lamps, signs, cupolas,
     } = tile.props;
     const tree = instanceProps(PROP.TREE, trees, treeGeometry(), treeMat);
     const treeFar = instanceProps(PROP.TREE, trees, treeGeometryFar(), treeMat);
@@ -366,7 +378,8 @@ export function createStreamer({ scene, getView }) {
     group.userData.pools = lampPools(lamps);
     const sign = signMesh(signs, signAtlas.current);
     if (sign) group.add(sign);
-    const blocksMesh = staticPropMesh(blocks);
+    const blocksMesh = staticPropMesh(tile.blocks);
+    if (blocksMesh) setBounds(blocksMesh.geometry, tile.bounds.blocks);
     if (blocksMesh) group.add(blocksMesh);
     const roofs = cupolaMesh(cupolas);
     if (roofs) group.add(roofs);

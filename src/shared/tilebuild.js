@@ -5,6 +5,7 @@
 import { hardBankHash } from './bank.js';
 import { LAND, PROP } from './kinds.js';
 import { buildBuildingGeometry, buildLandGeometry } from './meshbuild.js';
+import { staticPropArrays } from './propgeo.js';
 import { sampleGrid } from './terrain.js';
 import { decodeTile } from './tileformat.js';
 
@@ -40,7 +41,7 @@ export function roadArrays(roads) {
     cls[i] = verts[o + 5];
     flags[i] = verts[o + 6];
   }
-  return { position, road, cls, flags, index: roads.indices };
+  return { position, normal: indexedNormals(position, roads.indices), road, cls, flags, index: roads.indices };
 }
 
 // A riverside park is meshed as one sheet. Triangles that fall onto the flood
@@ -76,6 +77,66 @@ export function stripBankDrape(geo, onBank, wet) {
     normal: normal.slice(0, out),
     color: color.slice(0, out),
   };
+}
+
+// Box and sphere the way three.js BufferGeometry computes them, so the main
+// thread can set them instead of walking every vertex again on first draw.
+export function boundsOf(position) {
+  if (!position?.length) return null;
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < position.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      const v = position[i + k];
+      if (v < min[k]) min[k] = v;
+      if (v > max[k]) max[k] = v;
+    }
+  }
+  const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+  let r2 = 0;
+  for (let i = 0; i < position.length; i += 3) {
+    const dx = position[i] - center[0];
+    const dy = position[i + 1] - center[1];
+    const dz = position[i + 2] - center[2];
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d > r2) r2 = d;
+  }
+  return { min, max, center, radius: Math.sqrt(r2) };
+}
+
+// Area-weighted vertex normals of an indexed mesh, accumulated in float32 in
+// the same order as three.js computeVertexNormals.
+export function indexedNormals(position, index) {
+  const normal = new Float32Array(position.length);
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i] * 3;
+    const b = index[i + 1] * 3;
+    const c = index[i + 2] * 3;
+    const cbx = position[c] - position[b];
+    const cby = position[c + 1] - position[b + 1];
+    const cbz = position[c + 2] - position[b + 2];
+    const abx = position[a] - position[b];
+    const aby = position[a + 1] - position[b + 1];
+    const abz = position[a + 2] - position[b + 2];
+    const nx = cby * abz - cbz * aby;
+    const ny = cbz * abx - cbx * abz;
+    const nz = cbx * aby - cby * abx;
+    for (const o of [a, b, c]) {
+      normal[o] += nx;
+      normal[o + 1] += ny;
+      normal[o + 2] += nz;
+    }
+  }
+  for (let o = 0; o < normal.length; o += 3) {
+    const x = normal[o];
+    const y = normal[o + 1];
+    const z = normal[o + 2];
+    const len = Math.sqrt(x * x + y * y + z * z) || 1;
+    normal[o] = x / len;
+    normal[o + 1] = y / len;
+    normal[o + 2] = z / len;
+  }
+  return normal;
 }
 
 function float32(list) {
@@ -128,12 +189,19 @@ export function buildTile(buffer, ctx) {
   for (const [name, kinds] of Object.entries(PROP_GROUPS)) {
     out.props[name] = tile.props.filter((p) => kinds.includes(p.kind));
   }
+  // Blocks are meshed here; the main thread gets arrays, not a prop list.
+  out.blocks = staticPropArrays(out.props.blocks);
+  delete out.props.blocks;
+  out.bounds = {};
+  for (const name of ['building', 'land', 'water', 'road', 'blocks']) {
+    if (out[name]) out.bounds[name] = boundsOf(out[name].position);
+  }
   return out;
 }
 
 export function tileTransferables(result) {
   const list = [];
-  for (const part of [result.building, result.land, result.water, result.road]) {
+  for (const part of [result.building, result.land, result.water, result.road, result.blocks]) {
     if (!part) continue;
     for (const array of Object.values(part)) {
       if (ArrayBuffer.isView(array) && !list.includes(array.buffer)) list.push(array.buffer);
