@@ -491,7 +491,7 @@ export function createStreamer({ scene, getView }) {
         const models = mergeChildren(createLandmarks(city.manifest.landmarks));
         scene.add(models);
         this.landmarks = models;
-        for (const model of models.children) collision.add(model);
+        for (const model of models.children) collision.add(model, { accelerate: true });
       }
       if (city.manifest.bridges?.length) {
         scene.add(mergeChildren(createBridges(city.manifest.bridges)));

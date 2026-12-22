@@ -24,7 +24,8 @@
     "n8ao": "^2.0.1",
     "pngjs": "^7.0.0",
     "postprocessing": "^6.39.5",
-    "three": "^0.186.1"
+    "three": "^0.186.1",
+    "three-mesh-bvh": "^0.10.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

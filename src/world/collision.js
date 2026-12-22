@@ -1,8 +1,22 @@
 import * as THREE from 'three';
+import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import { TILE, tileKey } from '../shared/geo.js';
 
 // Static building meshes and landmark models can straddle tile boundaries.
 // Register their actual world bounds, including overhanging roofs.
+// The hand-built landmarks merge into a few meshes of tens of thousands of
+// triangles each; a plain raycast through the Pearl tested every one of them
+// on each frame the camera moved nearby. Those meshes get a bounding volume
+// hierarchy, built one mesh per idle slice so start-up does not stall.
+// `indirect` leaves the index buffer untouched, so drawing is unchanged.
+const BVH_OPTIONS = { indirect: true };
+const idle = (fn) => {
+  if (typeof requestIdleCallback === 'function') return requestIdleCallback(fn, { timeout: 2000 });
+  const timer = setTimeout(fn, 16);
+  timer?.unref?.();
+  return timer;
+};
+
 export function createCollisionIndex() {
   const cells = new Map();
   const entries = new Map();
@@ -11,6 +25,27 @@ export function createCollisionIndex() {
   const candidates = [];
   const hits = [];
   let query = 0;
+  // Only the nearest wall matters; each mesh can stop at its first hit.
+  raycaster.firstHitOnly = true;
+  const pending = [];
+  let building = false;
+
+  function buildNext() {
+    building = false;
+    while (pending.length) {
+      const mesh = pending.shift();
+      if (!mesh.userData.collisionIndexed || mesh.geometry.boundsTree) continue;
+      mesh.geometry.boundsTree = new MeshBVH(mesh.geometry, BVH_OPTIONS);
+      break;
+    }
+    if (pending.length) schedule();
+  }
+
+  function schedule() {
+    if (building) return;
+    building = true;
+    idle(buildNext);
+  }
 
   function visitCells(box, visit) {
     const maxX = Math.floor(box.max.x / TILE);
@@ -35,8 +70,19 @@ export function createCollisionIndex() {
   }
 
   return {
-    add(object) {
+    // `accelerate` marks large static models whose meshes get a BVH.
+    add(object, { accelerate = false } = {}) {
       if (entries.has(object)) return;
+      if (accelerate) {
+        object.traverse((mesh) => {
+          if (!mesh.isMesh || mesh.isInstancedMesh || mesh.geometry.boundsTree) return;
+          // Falls back to the ordinary raycast until the tree exists.
+          mesh.raycast = acceleratedRaycast;
+          mesh.userData.collisionIndexed = true;
+          pending.push(mesh);
+        });
+        schedule();
+      }
       const bounds = new THREE.Box3().setFromObject(object);
       if (bounds.isEmpty()) return;
       const entry = { bounds, object, seen: 0 };
@@ -50,6 +96,11 @@ export function createCollisionIndex() {
       const entry = entries.get(object);
       if (!entry) return;
       entries.delete(object);
+      object.traverse((mesh) => {
+        if (!mesh.userData?.collisionIndexed) return;
+        mesh.userData.collisionIndexed = false;
+        mesh.geometry.boundsTree = undefined;
+      });
       visitCells(entry.bounds, (key) => {
         const cell = cells.get(key);
         cell.delete(entry);
@@ -78,5 +129,7 @@ export function createCollisionIndex() {
       candidates.length = hits.length = 0;
       return distance;
     },
+    // Meshes still waiting for their BVH (tests and measurements).
+    get pendingTrees() { return pending.length; },
   };
 }
