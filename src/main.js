@@ -9,7 +9,9 @@ import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/material
 import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
 import { LampLight, lampWarmScene } from './world/lamplight.js';
-import { DETAIL_LAYER, WaterMirror, WATER_LAYER } from './world/mirror.js';
+import {
+  DETAIL_LAYER, VIEW_CLIP, WaterMirror, WATER_LAYER,
+} from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
 import { warmShaders } from './app/warmup.js';
@@ -71,6 +73,8 @@ if (params.get('photo') !== '0') {
 const env = new Environment(scene, renderer);
 const post = createPost(renderer, scene, camera, { ao: params.get('ao') !== '0' });
 const lampLight = new LampLight(renderer);
+// Same plane count as the mirror's, so both draw with the same programs.
+renderer.clippingPlanes = VIEW_CLIP;
 const mirror = new WaterMirror(renderer);
 mirror.enabled = params.get('mirror') !== '0';
 let motionHold = 0;
@@ -330,9 +334,9 @@ async function boot() {
   });
   applySun(true);
   // Compile every material now rather than when it first comes into view.
+  // The mirror draws the same scene with the same programs as the view.
   warmShaders(renderer, scene, [
     { camera },
-    ...(mirror.enabled ? [{ camera: mirror.camera, clipped: true }] : []),
     { scene: lampWarmScene(), camera: lampLight.camera },
   ]);
 }

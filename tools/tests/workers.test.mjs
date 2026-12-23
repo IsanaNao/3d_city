@@ -127,44 +127,66 @@ test('surviving worker keeps its tiles and takes over only the lost work', async
   assert.equal(stream.loadingCount, 2);
 });
 
-test('shader warm-up compiles each view in its own render state and restores it before yielding', async (t) => {
+test('shader warm-up compiles each view for a render target and restores it before yielding', async (t) => {
   const { warmShaders } = await import('../../src/app/warmup.js');
   t.mock.method(console, 'warn', () => {});
-  const canvasPlanes = [];
   const calls = [];
   let release;
   const done = new Promise((resolve) => { release = resolve; });
   const renderer = {
     target: null,
-    clippingPlanes: canvasPlanes,
     getRenderTarget() { return this.target; },
     setRenderTarget(target) { this.target = target; },
     compileAsync(scene, camera) {
-      calls.push({ camera, target: this.target, planes: this.clippingPlanes.length });
+      calls.push({ camera, target: this.target });
       return done;
     },
   };
   const scene = new Scene();
   const main = new PerspectiveCamera();
-  const mirror = new PerspectiveCamera();
   const lamps = new Scene();
   const lampCamera = new PerspectiveCamera();
   const scenes = [];
   const compile = renderer.compileAsync;
   renderer.compileAsync = function (s, camera) { scenes.push(s); return compile.call(this, s, camera); };
-  const warming = warmShaders(renderer, scene, [{ camera: main }, { camera: mirror, clipped: true }, { scene: lamps, camera: lampCamera }]);
-  assert.deepEqual(scenes, [scene, scene, lamps]);
+  const warming = warmShaders(renderer, scene, [{ camera: main }, { scene: lamps, camera: lampCamera }]);
+  assert.deepEqual(scenes, [scene, lamps]);
   // Restored synchronously, while the compiles are still running.
   assert.equal(renderer.target, null);
-  assert.equal(renderer.clippingPlanes, canvasPlanes);
-  assert.deepEqual(calls.map((c) => [c.camera, c.planes]), [[main, 0], [mirror, 1], [lampCamera, 0]]);
+  assert.deepEqual(calls.map((c) => c.camera), [main, lampCamera]);
   assert.ok(calls.every((c) => c.target?.isRenderTarget), 'scene passes compile for a linear render target');
   release();
   await warming;
 
   // A renderer that throws mid-way still gets its state back.
   renderer.compileAsync = () => { throw new Error('lost context'); };
-  await warmShaders(renderer, scene, [{ camera: mirror, clipped: true }]);
+  await warmShaders(renderer, scene, [{ camera: main }]);
   assert.equal(renderer.target, null);
-  assert.equal(renderer.clippingPlanes, canvasPlanes);
+});
+
+test('the view and the water mirror draw with as many clipping planes, and the view clips nothing', async () => {
+  const { VIEW_CLIP, WaterMirror } = await import('../../src/world/mirror.js');
+  const { Vector3: V3 } = await import('three');
+  const seen = [];
+  const renderer = {
+    clippingPlanes: VIEW_CLIP,
+    shadowMap: { autoUpdate: true },
+    target: null,
+    getDrawingBufferSize: (v) => v.set(64, 32),
+    getRenderTarget() { return this.target; },
+    setRenderTarget(t) { this.target = t; },
+    getClearColor: (c) => c,
+    getClearAlpha: () => 1,
+    setClearColor() {},
+    clear() {},
+    render() { seen.push(this.clippingPlanes.length); },
+  };
+  const mirror = new WaterMirror(renderer);
+  const camera = new PerspectiveCamera();
+  camera.position.set(0, 50, 100);
+  camera.updateMatrixWorld();
+  mirror.update(new Scene(), camera, 2);
+  assert.deepEqual(seen, [VIEW_CLIP.length]);
+  assert.equal(renderer.clippingPlanes, VIEW_CLIP);
+  for (const y of [-1e6, -500, 0, 600, 1e6]) assert.ok(VIEW_CLIP[0].distanceToPoint(new V3(3e5, y, -3e5)) > 0);
 });
