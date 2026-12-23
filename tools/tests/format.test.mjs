@@ -4,7 +4,7 @@ import test from 'node:test';
 import { TILE, makeProjection, tileOf } from '../../src/shared/geo.js';
 import { KIND, ROOF } from '../../src/shared/kinds.js';
 import { buildBuildingGeometry } from '../../src/shared/meshbuild.js';
-import { classifyKind, defaultHeight, materialColour, parseColour, resolveVertical, roofColour, wallColor } from '../../src/shared/heights.js';
+import { classifyKind, defaultHeight, materialColour, parseColour, parseMetres, resolveVertical, roofColour, wallColor } from '../../src/shared/heights.js';
 import { blueHour, daylight, duskHaze, nightFactor, sunVector } from '../../src/shared/sun.js';
 import { NAMED_TOWERS } from '../../src/shared/towers.js';
 import { CROWN_RGB, PEARL_SCHEMES, pearlShow, SCHEME_RGB } from '../../src/shared/show.js';
@@ -19,6 +19,18 @@ test('projection round trip stays within a centimetre', () => {
   assert.ok(Math.abs(lat - 31.233) < 1e-8);
   assert.equal(TILE, 256);
   assert.deepEqual(tileOf(100, -300), [0, -2]);
+});
+
+test('height tags read as metres', () => {
+  assert.equal(parseMetres('12'), 12);
+  assert.equal(parseMetres('12.5 m'), 12.5);
+  assert.equal(parseMetres('12,5'), 12.5);
+  assert.equal(parseMetres('1,200'), 1);
+  assert.ok(Math.abs(parseMetres('30 ft') - 9.144) < 1e-9);
+  assert.equal(parseMetres('5;7'), 5);
+  assert.equal(parseMetres('-3'), null);
+  assert.equal(parseMetres('abc'), null);
+  assert.equal(parseMetres(''), null);
 });
 
 test('missing heights fall back, and known towers keep their public height', () => {

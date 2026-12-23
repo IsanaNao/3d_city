@@ -32,7 +32,7 @@ function elementLine(el, proj) {
   if (!geom || geom.length < 2) return null;
   const points = [];
   for (const g of geom) {
-    if (g.lon == null || g.lat == null) continue;
+    if (!Number.isFinite(g?.lon) || !Number.isFinite(g?.lat)) continue;
     const [x, z] = proj.project(g.lon, g.lat);
     const prev = points[points.length - 1];
     if (prev && Math.hypot(x - prev[0], z - prev[1]) < 0.08) continue;
@@ -377,7 +377,7 @@ export function parseCity(elements, proj, sampleHeight) {
 
   for (const el of elements) {
     if (!el || el.type === 'node') {
-      if (el?.type === 'node' && el.tags?.highway === 'traffic_signals' && el.lon != null) {
+      if (el?.type === 'node' && el.tags?.highway === 'traffic_signals' && Number.isFinite(el.lon) && Number.isFinite(el.lat)) {
         const [x, z] = proj.project(el.lon, el.lat);
         signals.push({ x, z });
       }
