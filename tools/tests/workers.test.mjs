@@ -200,7 +200,9 @@ test('tiles compiled by older code stop the start-up with a clear notice', () =>
   try { checkTileVersion({ tileVersion: TILE_VERSION - 1 }); } catch (error) { caught = error; }
   assert.ok(caught, 'an old version throws');
   assert.equal(caught.problem.length, 2);
-  assert.match(caught.problem[1], /npm run compile/);
+  assert.match(caught.problem[1], /npm run compile，/);
+  try { checkTileVersion({ id: 'custom', tileVersion: 1 }); } catch (error) { caught = error; }
+  assert.match(caught.problem[1], /npm run compile -- --area=custom/);
   // Manifests written before the field existed hold format 3.
   if (TILE_VERSION === 3) assert.doesNotThrow(() => checkTileVersion({}));
   else assert.throws(() => checkTileVersion({}));

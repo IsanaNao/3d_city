@@ -137,9 +137,10 @@ export function checkTileVersion(manifest) {
   const version = manifest.tileVersion ?? 3;
   if (version === TILE_VERSION) return;
   const error = new Error(`tile version ${version}, expected ${TILE_VERSION}`);
+  const command = manifest.id && manifest.id !== 'bund' ? `npm run compile -- --area=${manifest.id}` : 'npm run compile';
   error.problem = [
     '城市数据需要重新编译',
-    `这份数据是旧版代码编译的（瓦片格式 ${version}，现在的代码读取格式 ${TILE_VERSION}）。在项目目录运行 npm run compile，然后刷新页面。`,
+    `这份数据是旧版代码编译的（瓦片格式 ${version}，现在的代码读取格式 ${TILE_VERSION}）。在项目目录运行 ${command}，然后刷新页面。`,
   ];
   throw error;
 }
