@@ -251,18 +251,33 @@ function blockCamera() {
   _lastTarget.copy(controls.target);
 }
 
+function showCard(name, detail) {
+  inspect.hidden = false;
+  // OSM names are free text: set them as text, never as markup.
+  const title = document.createElement('h2');
+  title.textContent = name;
+  const line = document.createElement('p');
+  line.textContent = detail;
+  inspect.replaceChildren(title, line);
+}
+
 function showBuilding(hit) {
   const list = hit.object.userData.buildings;
   const id = hit.object.geometry.getAttribute('aId')?.getX(hit.face.a);
   const info = list?.[id | 0];
   if (!info) { inspect.hidden = true; return; }
-  inspect.hidden = false;
-  // OSM names are free text: set them as text, never as markup.
-  const title = document.createElement('h2');
-  title.textContent = info.name || '未命名建筑';
-  const line = document.createElement('p');
-  line.textContent = `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`;
-  inspect.replaceChildren(title, line);
+  showCard(info.name || '未命名建筑', `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`);
+}
+
+// The landmark a hit belongs to, if the hit part is drawn at all: the
+// raycaster does not skip hidden meshes such as the Pearl's night beams.
+function landmarkOf(object) {
+  let item = null;
+  for (let o = object; o; o = o.parent) {
+    if (!o.visible) return null;
+    item ??= o.userData.landmark;
+  }
+  return item;
 }
 
 function presetsFor(bounds) {
@@ -427,7 +442,17 @@ renderer.domElement.addEventListener('pointerup', (event) => {
   pointer.y = -(event.clientY / window.innerHeight) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
   const hit = raycaster.intersectObjects(streamer.pickables, false)[0];
-  if (hit) showBuilding(hit);
+  // Landmarks stand in front of the buildings behind them: clicking the Pearl
+  // used to describe whatever ordinary block the ray reached after it.
+  let mark = null;
+  if (streamer.landmarks) {
+    for (const candidate of raycaster.intersectObject(streamer.landmarks, true)) {
+      const item = landmarkOf(candidate.object);
+      if (item) { mark = { distance: candidate.distance, item }; break; }
+    }
+  }
+  if (mark && (!hit || mark.distance <= hit.distance)) showCard(mark.item.name, `地标 · 约 ${Math.round(mark.item.h)} 米`);
+  else if (hit) showBuilding(hit);
   else inspect.hidden = true;
 });
 
