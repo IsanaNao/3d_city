@@ -4,7 +4,7 @@ import { makeProjection } from '../../src/shared/geo.js';
 import { approachIsGreen, createSim, prepareGraph, stepSim } from '../../src/sim/traffic.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { LAND } from '../../src/shared/kinds.js';
-import { bankQuays, cameraPresets, carveWater, collectEmbankments, compileDataset, settleGround } from '../pipeline/compile.mjs';
+import { bankQuays, cameraPresets, carveWater, collectEmbankments, compileDataset, inBundFrame, settleGround } from '../pipeline/compile.mjs';
 import { liftAlong, parseCity } from '../pipeline/osm.mjs';
 import { clipPolygon, finalizeRing, offsetPolyline, polygonArea, resamplePolyline } from '../pipeline/geom.mjs';
 import { buildRoadGraph } from '../pipeline/graph.mjs';
@@ -355,6 +355,14 @@ test('the Bund and Lujiazui shores keep a hard embankment where a park meets the
   const kept = collectEmbankments([water, park]);
   assert.ok(kept.some((line) => line.id === 'bund' && line.width >= 40));
   assert.ok(kept.some((line) => line.id === 'lujiazui'));
+  // The same water in an area centred elsewhere is no Bund.
+  assert.deepEqual(collectEmbankments([water], { bundFrame: false }), []);
+  assert.ok(inBundFrame([121.4978, 31.239]));
+  assert.ok(!inBundFrame([121.47, 31.23]));
+  // Its whole outline is then a paved bank, with no frontage gaps.
+  const elsewhere = [{ ...water, rings: [water.rings[0].map((p) => [...p])] }];
+  const inFrame = [{ ...water, rings: [water.rings[0].map((p) => [...p])] }];
+  assert.ok(bankQuays(elsewhere, { bundFrame: false }) > bankQuays(inFrame));
 });
 
 test('a wide channel grows a paved bank on the land side', () => {
