@@ -125,7 +125,9 @@ const hazeFog = new THREE.Color(0.86, 0.78, 0.74);
 
 const signAtlas = makeSignAtlas();
 const signsMat = signMaterial(signAtlas);
-let hour = Number(params.get('time') ?? 10.5);
+// ?time=abc used to stop the start-up with NaN everywhere; -3 read as "-3:00".
+const askedHour = Number.parseFloat(params.get('time'));
+let hour = Number.isFinite(askedHour) ? ((askedHour % 24) + 24) % 24 : 10.5;
 if (params.get('night') === '1' && !params.has('time')) hour = 21;
 // Midsummer unless asked: long days for the slider. "Now" takes today's date
 // in Shanghai, so a winter evening is dark at the right time.
