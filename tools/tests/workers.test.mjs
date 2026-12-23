@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PerspectiveCamera, Scene, Vector3 } from 'three';
 import { createStreets } from '../../src/app/streets.js';
-import { encodeTile } from '../../src/shared/tileformat.js';
-import { createStreamer } from '../../src/world/streamer.js';
+import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
+import { checkTileVersion, createStreamer } from '../../src/world/streamer.js';
 
 function replaceGlobal(t, name, value) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -192,4 +192,16 @@ test('the view and the water mirror draw with as many clipping planes, and the v
   assert.deepEqual(seen, [VIEW_CLIP.length]);
   assert.equal(renderer.clippingPlanes, VIEW_CLIP);
   for (const y of [-1e6, -500, 0, 600, 1e6]) assert.ok(VIEW_CLIP[0].distanceToPoint(new V3(3e5, y, -3e5)) > 0);
+});
+
+test('tiles compiled by older code stop the start-up with a clear notice', () => {
+  assert.doesNotThrow(() => checkTileVersion({ tileVersion: TILE_VERSION }));
+  let caught = null;
+  try { checkTileVersion({ tileVersion: TILE_VERSION - 1 }); } catch (error) { caught = error; }
+  assert.ok(caught, 'an old version throws');
+  assert.equal(caught.problem.length, 2);
+  assert.match(caught.problem[1], /npm run compile/);
+  // Manifests written before the field existed hold format 3.
+  if (TILE_VERSION === 3) assert.doesNotThrow(() => checkTileVersion({}));
+  else assert.throws(() => checkTileVersion({}));
 });

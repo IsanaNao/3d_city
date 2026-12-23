@@ -4,7 +4,9 @@ import test from 'node:test';
 
 // Node cannot import a stylesheet, so load the entry without that line.
 // Node has no window either, so none of its start-up runs.
-const source = (await readFile(new URL('../../src/boot.js', import.meta.url), 'utf8')).replace("import './style.css';", '');
+const source = (await readFile(new URL('../../src/boot.js', import.meta.url), 'utf8'))
+  .replace("import './style.css';", '')
+  .replace("'./app/problem.js'", `'${new URL('../../src/app/problem.js', import.meta.url).href}'`);
 const { showProblem, webgl2Available } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
 
 function fakeDoc(context) {

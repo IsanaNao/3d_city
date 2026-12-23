@@ -14,6 +14,7 @@ import {
 } from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
+import { showProblem } from './app/problem.js';
 import { createLayout } from './app/layout.js';
 import { createQualityGovernor } from './app/quality.js';
 import { warmShaders } from './app/warmup.js';
@@ -424,6 +425,7 @@ let streamTimer = 0;
 applySun();
 boot().catch((error) => {
   console.error(error);
+  if (Array.isArray(error?.problem)) { showProblem(...error.problem); return; }
   gate.hidden = false;
   statsEl.textContent = error.message;
 });

@@ -187,6 +187,7 @@ test('a tiny city compiles into decodable chunks', () => {
   assert.equal(city.rails.lines.length, 1);
   assert.equal(city.rails.lines[0].tunnel, true);
   assert.ok(city.manifest.waterLevel != null);
+  assert.equal(typeof city.manifest.tileVersion, 'number');
   assert.ok(Array.isArray(city.manifest.bridges));
   const tile = city.tiles.values().next().value;
   const bytes = encodeTileSafe(tile);
