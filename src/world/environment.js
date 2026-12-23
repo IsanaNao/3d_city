@@ -154,6 +154,13 @@ export class Environment {
     this.bakeSky();
   }
 
+  // A lost WebGL context takes the baked map's pixels with it; the next
+  // bakeSky() renders it again.
+  invalidateSky() {
+    this.baked = -1;
+    this.bakedAt = -Infinity;
+  }
+
   // Re-render the sky reflection map when the sun has moved enough, at most
   // every 200 ms. A change inside that window stays pending, so call this
   // each frame to catch up once the time stops moving.

@@ -203,6 +203,22 @@ function applyTime() {
 // Per frame: the time-of-day state when the hour moved, then the shadow
 // frustum and the height fog, which follow the camera. Returns true when the
 // shadow map needs redrawing.
+// Phones drop the WebGL context when the GPU is needed elsewhere, and
+// drivers reset. three.js uploads geometry and textures again on restore,
+// but what was drawn into render targets is gone: the per-frame ones
+// (mirror, lamp map, post) redraw by themselves, the sky reflection map and
+// the shadow map only when something changes, so they are forced here.
+const CONTEXT_LOST = '显卡暂时中断，正在恢复画面…';
+renderer.domElement.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault();
+  statsEl.textContent = CONTEXT_LOST;
+});
+renderer.domElement.addEventListener('webglcontextrestored', () => {
+  env.invalidateSky();
+  env.bakeSky();
+  renderer.shadowMap.needsUpdate = true;
+});
+
 function applySun(force = false) {
   if (force || hour !== litHour) applyTime();
   else env.bakeSky();
@@ -457,7 +473,8 @@ renderer.setAnimationLoop(() => {
       const phase = env.night < 0.35 ? '白天' : env.dark < 0.75 ? '黄昏' : '夜晚';
       const failing = streamer.failingCount ? ` · ${streamer.failingCount} 个街区加载失败，稍后重试` : '';
       const reduced = quality?.level ? ` · 画质 ${Math.round(quality.settings.scale * 100)}%${quality.settings.ao ? '' : ' 无AO'}` : '';
-      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}${reduced}${failing}`;
+      if (renderer.getContext().isContextLost()) statsEl.textContent = CONTEXT_LOST;
+      else statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}${reduced}${failing}`;
     }
   }
   // An unload and a load between frames can leave the count unchanged.
