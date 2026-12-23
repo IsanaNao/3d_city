@@ -109,14 +109,22 @@ async function fetchOsm(area, resume) {
   for (const [name, build] of Object.entries(QUERIES)) {
     const query = `[out:json][timeout:180];(${build(box)});out geom;`;
     const part = partPath(area, name);
-    let json;
+    let json = null;
     if (resume && fs.existsSync(part)) {
-      console.log(`query ${name}: kept from the interrupted download`);
-      json = JSON.parse(fs.readFileSync(part, 'utf8'));
-    } else {
+      try {
+        json = JSON.parse(fs.readFileSync(part, 'utf8'));
+        console.log(`query ${name}: kept from the interrupted download`);
+      } catch {
+        json = null;
+      }
+    }
+    if (!json) {
       console.log(`query ${name}`);
       json = await overpass(query);
-      fs.writeFileSync(part, JSON.stringify(json));
+      // Written whole or not at all: a run stopped mid-write leaves no
+      // half file for the next run to choke on.
+      fs.writeFileSync(`${part}.tmp`, JSON.stringify(json));
+      fs.renameSync(`${part}.tmp`, part);
     }
     let added = 0;
     for (const el of json.elements || []) {

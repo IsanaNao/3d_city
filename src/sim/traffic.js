@@ -24,15 +24,17 @@ export function prepareGraph(data) {
     const n = path.pts.length;
     const head1 = n > 1 ? headingOf(path.pts[n - 1].x - path.pts[n - 2].x, path.pts[n - 1].z - path.pts[n - 2].z) : head0;
     return { ...edge, path, head0, head1, length: path.length };
-  }).filter((edge) => edge.length > 4);
+  }).filter((edge) => edge.length > 0.5);
   const out = Array.from({ length: (data.nodes || []).length }, () => []);
-  const incoming = new Uint32Array((data.nodes || []).length);
   edges.forEach((edge, index) => {
     if (out[edge.a]) out[edge.a].push(index);
-    if (edge.b < incoming.length) incoming[edge.b]++;
   });
   // Where traffic enters the area: edges whose start no edge leads to, such
-  // as one-way streets cut by the area's edge.
+  // as one-way streets cut by the area's edge. Counted over every edge, the
+  // short ones dropped above included, so a street fed only by a short
+  // connector is not taken for an entry in the middle of the city.
+  const incoming = new Uint32Array((data.nodes || []).length);
+  for (const edge of data.edges || []) if (edge.b < incoming.length) incoming[edge.b]++;
   const entries = edges.map((edge, index) => (incoming[edge.a] ? -1 : index)).filter((i) => i >= 0);
   const walks = (data.walks || []).map((edge) => {
     const path = pathFromFlat(edge.points);
@@ -109,8 +111,12 @@ function reenter(sim, rng) {
   for (let attempt = 0; attempt < 4 && entries.length; attempt++) {
     const index = entries[Math.floor(rng() * entries.length)];
     const edge = sim.graph.edges[index];
-    const first = sim.buckets?.get(index)?.[0];
-    if (first && first.dist < 12) continue;
+    const list = sim.buckets?.get(index);
+    if (list?.[0] && list[0].dist < 12) continue;
+    // Claim the entry for the rest of this step, so a second car reaching a
+    // dead end in the same step does not come in on top of this one.
+    if (list) list.unshift({ dist: 0 });
+    else sim.buckets?.set(index, [{ dist: 0 }]);
     return { edge: index, dist: 0, speed: edge.speed * 0.6, rate: 0.78 + rng() * 0.35, stopping: false };
   }
   return { ...spawn(sim, rng), stopping: false };

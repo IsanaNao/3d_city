@@ -127,11 +127,13 @@ test('the pipeline downloads and compiles the box it was given, and reuses the d
     assert.equal(rawRecord(third.rawDir).pending, true);
     await assert.rejects(compileArea(moved), /did not finish/);
     await assert.rejects(compileArea(third), /did not finish/);
+    // A run stopped while writing one answer leaves it cut short: it is asked for again.
+    const cut = path.join(third.rawDir, 'osm-land.part.json');
+    fs.writeFileSync(cut, fs.readFileSync(cut, 'utf8').slice(0, 20));
     const before = calls.length;
     await fetchArea(third);
+    assert.equal(calls.slice(before).filter((c) => c.includes('interpreter')).length, 1, 'only the cut answer is asked for again');
     assert.ok(calls.length > before, 'an unfinished download is fetched again');
-    // ...but the OSM answers it already had are not asked for again.
-    assert.ok(!calls.slice(before).some((c) => c.includes('interpreter')), 'Overpass asked again');
     assert.equal(rawRecord(third.rawDir).pending, undefined);
     assert.deepEqual(fs.readdirSync(third.rawDir).filter((f) => f.includes('.part.')), []);
     await compileArea(third);

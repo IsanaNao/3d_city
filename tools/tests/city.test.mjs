@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeProjection } from '../../src/shared/geo.js';
-import { approachIsGreen, createSim, prepareGraph, stepSim } from '../../src/sim/traffic.js';
+import { approachIsGreen, carPose, createSim, prepareGraph, stepSim } from '../../src/sim/traffic.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { LAND } from '../../src/shared/kinds.js';
 import { bankQuays, cameraPresets, carveWater, collectEmbankments, compileDataset, inBundFrame, settleGround } from '../pipeline/compile.mjs';
@@ -170,6 +170,34 @@ test('a car at a dead end comes back in at an entry to the area, not mid-street'
   Object.assign(two.cars[1], { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
   stepSim(two, 0.1);
   assert.ok(two.cars[1].edge !== entry || two.cars[1].dist > 12, 'not on top of the waiting car');
+  // Two cars reaching the dead end in the same step do not both come in at the entry.
+  const pair = createSim(simGraph, { count: 2, seed: 3 });
+  for (const car of pair.cars) Object.assign(car, { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
+  stepSim(pair, 0.1);
+  assert.ok(pair.cars.filter((c) => c.edge === entry && c.dist < 12).length <= 1, 'two cars came in on top of each other');
+});
+
+test('a few metres of street between two others keep the network joined', () => {
+  // Two-way street, then a 3 m one-way connector, then a one-way street.
+  const graph = buildRoadGraph([
+    { points: [[-200, 0], [0, 0]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: false, drive: true, bridge: false },
+    { points: [[0, 0], [3, 0]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: true, drive: true, bridge: false },
+    { points: [[3, 0], [200, 0]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: true, drive: true, bridge: false },
+  ], []);
+  const simGraph = prepareGraph({ nodes: graph.nodes, edges: graph.edges });
+  // The connector used to be dropped, which made the last street an entry in
+  // the middle of the city and the first one's end a dead end.
+  assert.ok(simGraph.edges.some((e) => e.length < 4));
+  assert.deepEqual(simGraph.entries, []);
+  // A car drives from the first street over the connector onto the last.
+  const sim = createSim(simGraph, { count: 1, seed: 1 });
+  const first = simGraph.edges.findIndex((e) => e.oneway !== true && simGraph.nodes[e.a].x < -100);
+  const last = simGraph.edges.findIndex((e) => simGraph.nodes[e.a].x > 1 && simGraph.nodes[e.a].x < 5);
+  Object.assign(sim.cars[0], { edge: first, dist: simGraph.edges[first].length - 1, speed: 10 });
+  const seen = new Set();
+  for (let i = 0; i < 30; i++) { stepSim(sim, 0.05); seen.add(sim.cars[0].edge); }
+  assert.ok(seen.has(last), `edges seen: ${[...seen]}`);
+  assert.ok(Number.isFinite(carPose(sim, sim.cars[0]).x));
 });
 
 test('followers do not pass the car ahead', () => {
