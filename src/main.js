@@ -391,16 +391,27 @@ async function boot() {
 }
 
 // The frame loop picks up a new hour, so the shadow redraw is not lost.
-timeInput.addEventListener('input', () => { hour = Number(timeInput.value); });
-document.querySelector('#now').addEventListener('click', () => {
+timeInput.addEventListener('input', () => { hour = Number(timeInput.value); followClock = false; });
+// 上海此刻 keeps following the clock, so a page left open turns to dusk on
+// time, until the slider or the day/night button sets an hour by hand.
+let followClock = false;
+let clockCheck = 0;
+function readClock() {
   const now = shanghaiClock();
-  hour = now.hour;
+  // A whole minute at a time: the shadows are redrawn when the hour changes.
+  hour = Math.floor(now.hour * 60) / 60;
+  if (now.dayOfYear !== dayOfYear) litHour = NaN;
   dayOfYear = now.dayOfYear;
   dateLabel = `${now.month}月${now.day}日 `;
   timeInput.value = String(hour);
+}
+document.querySelector('#now').addEventListener('click', () => {
+  followClock = true;
+  readClock();
   litHour = NaN;
 });
 document.querySelector('#night').addEventListener('click', () => {
+  followClock = false;
   hour = hour > 16 || hour < 6 ? 10.5 : 21;
   timeInput.value = String(hour);
 });
@@ -475,6 +486,10 @@ renderer.setAnimationLoop(() => {
   const frameDt = clock.getDelta();
   const dt = Math.min(0.05, frameDt);
   cityUniforms.uTime.value += dt;
+  if (followClock && (clockCheck += frameDt) > 20) {
+    clockCheck = 0;
+    readClock();
+  }
   const moved = controls.update();
   keyboard.move(dt);
   blockCamera();
