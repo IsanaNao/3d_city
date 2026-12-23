@@ -7,8 +7,7 @@ import { collectBridges } from './bridges.mjs';
 import { mulberry32 } from '../../src/shared/rng.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
 import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
-import { resolveArea } from './config.mjs';
-import { rawBbox, sameBbox } from './fetch.mjs';
+import { rawRecord, resolveArea, sameBbox } from './config.mjs';
 import { buildRoadGraph } from './graph.mjs';
 import {
   centroid, clipPolygon, clipPolyline, ensureWinding, finalizeRing, offsetSides,
@@ -1455,7 +1454,11 @@ export async function compileArea(area) {
     throw new Error(`missing raw data in ${area.rawDir}. Run npm run pipeline with the same --area or --bbox first.`);
   }
   // Raw data for another box would be clipped to this one and leave holes.
-  const stored = rawBbox(area.rawDir);
+  const record = rawRecord(area.rawDir);
+  if (record?.pending) {
+    throw new Error(`the download in ${area.rawDir} did not finish. Run npm run pipeline with the same --area or --bbox again.`);
+  }
+  const stored = record?.bbox;
   if (stored && !sameBbox(stored, area.bbox)) {
     throw new Error(`the raw data in ${area.rawDir} was downloaded for another box. Run npm run pipeline with the same --area or --bbox to fetch it again.`);
   }
@@ -1473,7 +1476,7 @@ export async function compileArea(area) {
 }
 
 if (process.argv[1]?.endsWith('compile.mjs')) {
-  compileArea(resolveArea()).catch((error) => {
+  compileArea(resolveArea(process.argv.slice(2), { preferRaw: true })).catch((error) => {
     console.error(error);
     process.exit(1);
   });

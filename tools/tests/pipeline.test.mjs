@@ -3,10 +3,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { parseArgs, parseBbox, resolveArea } from '../pipeline/config.mjs';
+import { parseArgs, parseBbox, rawRecord, resolveArea } from '../pipeline/config.mjs';
 import { fetchArea } from '../pipeline/fetch.mjs';
 import { compileArea } from '../pipeline/compile.mjs';
 import { makeProjection } from '../../src/shared/geo.js';
+
+test('compiling without --bbox takes the box the raw data was downloaded for', () => {
+  const id = `zz-test-${process.pid}`;
+  assert.throws(() => resolveArea([`--area=${id}`], { preferRaw: true }), /unknown area/);
+  const rawDir = resolveArea([`--area=${id}`, '--bbox=31.10,121.40,31.12,121.43']).rawDir;
+  fs.mkdirSync(rawDir, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(rawDir, 'area.json'), JSON.stringify({ bbox: { south: 31.10, west: 121.40, north: 31.12, east: 121.43 } }));
+    // What the recompile notice tells the user to run.
+    const area = resolveArea([`--area=${id}`], { preferRaw: true });
+    assert.deepEqual(area.bbox, { south: 31.10, west: 121.40, north: 31.12, east: 121.43 });
+    assert.ok(Math.abs(area.origin[0] - 121.415) < 1e-9);
+    // The download alone still needs to be told the box.
+    assert.throws(() => resolveArea([`--area=${id}`]), /unknown area/);
+  } finally {
+    fs.rmSync(rawDir, { recursive: true, force: true });
+  }
+});
 
 test('a --bbox of its own is its own area, centred on itself, and a reversed box is refused', () => {
   assert.equal(parseArgs([]).area, 'bund');
@@ -97,6 +115,22 @@ test('the pipeline downloads and compiles the box it was given, and reuses the d
     await fetchArea(moved);
     assert.ok(calls.length > downloads);
     await compileArea(moved);
+
+    // A download that fails half-way (no elevation from either source) leaves
+    // the raw data marked unfinished: neither reused nor compiled.
+    const third = at(['--bbox=31.120,121.420,31.123,121.4235']);
+    const network = globalThis.fetch;
+    globalThis.fetch = async (url, options) => (/elevation|open-meteo/.test(String(url)) ? new Response('', { status: 503 }) : network(url, options));
+    await assert.rejects(fetchArea(third));
+    globalThis.fetch = network;
+    assert.equal(rawRecord(third.rawDir).pending, true);
+    await assert.rejects(compileArea(moved), /did not finish/);
+    await assert.rejects(compileArea(third), /did not finish/);
+    const before = calls.length;
+    await fetchArea(third);
+    assert.ok(calls.length > before, 'an unfinished download is fetched again');
+    assert.equal(rawRecord(third.rawDir).pending, undefined);
+    await compileArea(third);
   } finally {
     globalThis.fetch = realFetch;
     console.log = log;

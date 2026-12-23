@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { encodeTerrain } from '../../src/shared/terrain.js';
-import { resolveArea } from './config.mjs';
+import { rawRecord, resolveArea, sameBbox } from './config.mjs';
 import { makeGrid, readTerrarium, sampleTerrarium, tileRange } from './dem.mjs';
 
 const OVERPASS = [
@@ -154,33 +154,24 @@ async function fetchDem(area) {
   }
 }
 
-// The box the raw data was downloaded for. A cache for another box (the
-// area grew, or --bbox changed) is downloaded again instead of reused.
-export function rawBbox(rawDir) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(rawDir, 'area.json'), 'utf8')).bbox || null;
-  } catch {
-    return null;
-  }
-}
-
-export function sameBbox(a, b) {
-  return !!a && !!b && ['south', 'west', 'north', 'east'].every((k) => Math.abs(a[k] - b[k]) < 1e-9);
-}
-
 export async function fetchArea(area) {
   fs.mkdirSync(area.rawDir, { recursive: true });
   const osmPath = path.join(area.rawDir, 'osm.json');
   const demPath = path.join(area.rawDir, 'dem.bin');
   const metaPath = path.join(area.rawDir, 'dem.json');
   const cached = fs.existsSync(osmPath) && fs.existsSync(demPath) && fs.existsSync(metaPath);
-  const stored = rawBbox(area.rawDir);
-  // Downloads from before area.json was written count as the area's own box.
-  if (!area.force && cached && (stored ? sameBbox(stored, area.bbox) : !area.custom)) {
+  const record = rawRecord(area.rawDir);
+  // Downloads from before area.json was written count as the area's own box;
+  // one that did not finish counts as none.
+  const fits = record ? !record.pending && sameBbox(record.bbox, area.bbox) : !area.custom;
+  if (!area.force && cached && fits) {
     console.log(`using cached raw data in ${area.rawDir} (pass --force to download again)`);
     return;
   }
   if (cached && !area.force) console.log('the cached raw data is for another box: downloading again');
+  // Until every file is written the raw data belongs to no box: a download
+  // that fails half-way must not leave the old box's record over new data.
+  fs.writeFileSync(path.join(area.rawDir, 'area.json'), JSON.stringify({ pending: true, bbox: area.bbox }));
   console.log(`fetch ${area.id}  ${area.bbox.south},${area.bbox.west} .. ${area.bbox.north},${area.bbox.east}`);
   const osm = await fetchOsm(area);
   fs.writeFileSync(osmPath, JSON.stringify({ elements: osm.elements }));

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -53,9 +54,32 @@ export function parseBbox(text) {
   return { south, west, north, east };
 }
 
-export function resolveArea(argv = process.argv.slice(2)) {
+// The box the raw data was downloaded for. A cache for another box (the
+// area grew, or --bbox changed) is downloaded again instead of reused.
+export function rawBbox(rawDir) {
+  return rawRecord(rawDir)?.bbox || null;
+}
+
+// null for downloads from before the record existed.
+export function rawRecord(rawDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(rawDir, 'area.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function sameBbox(a, b) {
+  return !!a && !!b && ['south', 'west', 'north', 'east'].every((k) => Math.abs(a[k] - b[k]) < 1e-9);
+}
+
+// `preferRaw`: without --bbox, take the box the raw data was downloaded for,
+// so `npm run compile -- --area=custom` recompiles what is on disk.
+export function resolveArea(argv = process.argv.slice(2), { preferRaw = false } = {}) {
   const args = parseArgs(argv);
   const base = AREAS[args.area];
+  const rawDir = path.join(ROOT, 'data/raw', args.area);
+  if (preferRaw && !args.bbox) args.bbox = rawBbox(rawDir);
   if (!base && !args.bbox) {
     throw new Error(`unknown area "${args.area}" (known: ${Object.keys(AREAS).join(', ')})`);
   }
@@ -75,7 +99,7 @@ export function resolveArea(argv = process.argv.slice(2)) {
     view: base?.view || null,
     force: args.force,
     custom: !base || !!args.bbox,
-    rawDir: path.join(ROOT, 'data/raw', args.area),
+    rawDir,
     outDir: path.join(ROOT, 'public/tiles', args.area),
     tilesRoot: path.join(ROOT, 'public/tiles'),
     root: ROOT,
