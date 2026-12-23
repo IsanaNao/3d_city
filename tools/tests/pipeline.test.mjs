@@ -130,7 +130,10 @@ test('the pipeline downloads and compiles the box it was given, and reuses the d
     const before = calls.length;
     await fetchArea(third);
     assert.ok(calls.length > before, 'an unfinished download is fetched again');
+    // ...but the OSM answers it already had are not asked for again.
+    assert.ok(!calls.slice(before).some((c) => c.includes('interpreter')), 'Overpass asked again');
     assert.equal(rawRecord(third.rawDir).pending, undefined);
+    assert.deepEqual(fs.readdirSync(third.rawDir).filter((f) => f.includes('.part.')), []);
     await compileArea(third);
   } finally {
     globalThis.fetch = realFetch;

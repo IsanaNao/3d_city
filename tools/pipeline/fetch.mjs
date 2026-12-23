@@ -98,14 +98,26 @@ export async function overpass(query, { rounds = 2, pause = 20000 } = {}) {
   throw last;
 }
 
-async function fetchOsm(area) {
+const partPath = (area, name) => path.join(area.rawDir, `osm-${name}.part.json`);
+
+// Each query's answer is kept until the whole download is done, so a run
+// that fails at the land query does not ask for the buildings again.
+async function fetchOsm(area, resume) {
   const box = bboxString(area.bbox);
   const elements = [];
   const seen = new Set();
   for (const [name, build] of Object.entries(QUERIES)) {
     const query = `[out:json][timeout:180];(${build(box)});out geom;`;
-    console.log(`query ${name}`);
-    const json = await overpass(query);
+    const part = partPath(area, name);
+    let json;
+    if (resume && fs.existsSync(part)) {
+      console.log(`query ${name}: kept from the interrupted download`);
+      json = JSON.parse(fs.readFileSync(part, 'utf8'));
+    } else {
+      console.log(`query ${name}`);
+      json = await overpass(query);
+      fs.writeFileSync(part, JSON.stringify(json));
+    }
     let added = 0;
     for (const el of json.elements || []) {
       const key = `${el.type}:${el.id}`;
@@ -198,12 +210,17 @@ export async function fetchArea(area) {
     console.log(`using cached raw data in ${area.rawDir} (pass --force to download again)`);
     return;
   }
-  if (cached && !area.force) console.log('the cached raw data is for another box: downloading again');
+  // An interrupted download of this same box picks up where it stopped.
+  const resume = !area.force && !!record?.pending && sameBbox(record.bbox, area.bbox);
+  if (!resume) {
+    for (const name of Object.keys(QUERIES)) fs.rmSync(partPath(area, name), { force: true });
+    if (cached && !area.force) console.log('the cached raw data is for another box: downloading again');
+  }
   // Until every file is written the raw data belongs to no box: a download
   // that fails half-way must not leave the old box's record over new data.
   fs.writeFileSync(path.join(area.rawDir, 'area.json'), JSON.stringify({ pending: true, bbox: area.bbox }));
   console.log(`fetch ${area.id}  ${area.bbox.south},${area.bbox.west} .. ${area.bbox.north},${area.bbox.east}`);
-  const osm = await fetchOsm(area);
+  const osm = await fetchOsm(area, resume);
   fs.writeFileSync(osmPath, JSON.stringify({ elements: osm.elements }));
   console.log(`wrote ${osm.elements.length} OSM elements`);
   const dem = await fetchDem(area);
@@ -219,6 +236,7 @@ export async function fetchArea(area) {
   }, null, 2));
   console.log(`elevation ${dem.grid.min.toFixed(1)}..${dem.grid.max.toFixed(1)} m from ${dem.source}`);
   fs.writeFileSync(path.join(area.rawDir, 'area.json'), JSON.stringify({ bbox: area.bbox }, null, 2));
+  for (const name of Object.keys(QUERIES)) fs.rmSync(partPath(area, name), { force: true });
 }
 
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replaceAll('\\', '/'));
