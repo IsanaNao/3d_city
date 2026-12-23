@@ -94,7 +94,9 @@ function curvePath(samples, waterY) {
 
 // Two lanes in the Huangpu channel off the Bund, plus one further toward Lujiazui.
 // When a centreline is available the lanes follow its curve instead of a straight x.
-export function createBoats(waterY, centerline) {
+// The straight lanes are where the river runs in the Bund area; elsewhere
+// they crossed dry land, so a lane is kept only if `overWater` holds along it.
+export function createBoats(waterY, centerline, { overWater = () => true } = {}) {
   const line = (centerline || []).filter((p) => Array.isArray(p) && p.length >= 2);
   if (line.length >= 6) {
     const path = curvePath(line, waterY);
@@ -131,7 +133,10 @@ export function createBoats(waterY, centerline) {
     { x: -900, z0: -820, z1: 980, speed: 3.6, dir: 1 },
     { x: -760, z0: -820, z1: 980, speed: 2.8, dir: -1 },
     { x: -420, z0: -360, z1: 640, speed: 4.4, dir: 1 },
-  ];
+  ].filter((lane) => {
+    for (let z = lane.z0; z <= lane.z1; z += 40) if (!overWater(lane.x, z)) return false;
+    return true;
+  });
   const boats = [];
   for (const lane of lanes) {
     const span = lane.z1 - lane.z0;

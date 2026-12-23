@@ -347,7 +347,9 @@ async function boot() {
   for (const h of city.terrain.heights) if (h < lowest) lowest = h;
   beyond.position.y = Math.min(waterLevel, lowest) - 1.5;
 
-  boats = createBoats(waterLevel, city.manifest.riverCenter);
+  boats = createBoats(waterLevel, city.manifest.riverCenter, {
+    overWater: (x, z) => streamer.heightAt(x, z) < waterLevel - 0.2,
+  });
   boatMesh = createBoatFleet(boats.length);
   scene.add(boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake);
   const lines = prepareLines(city.rails);
