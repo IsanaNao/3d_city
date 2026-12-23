@@ -478,14 +478,16 @@ export function createStreamer({ scene, getView }) {
     const { cx, cz } = group.userData;
     const flat = Math.hypot(eye.x - cx, eye.z - cz);
     const dist = Math.hypot(flat, Math.max(0, eye.y));
-    const near = dist < PROP_RANGE;
+    // Each switch has 8% of slack, so a camera resting at a limit does not
+    // make props or detailed trees blink in and out.
+    const near = group.userData.near ? dist < PROP_RANGE * 1.08 : dist < PROP_RANGE;
     if (near !== group.userData.near) {
       group.userData.near = near;
       for (const mesh of group.userData.props) mesh.visible = near;
     }
     const lod = group.userData.treeLod;
     if (!lod?.near) return;
-    const far = flat > 170;
+    const far = lod.near.visible ? flat > 170 * 1.08 : flat > 170;
     lod.near.visible = !far;
     if (lod.far) lod.far.visible = far && dist < TREE_RANGE;
   }
