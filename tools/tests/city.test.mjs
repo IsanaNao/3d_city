@@ -117,6 +117,38 @@ test('a one-way road has a single direction and a signal holds eastbound traffic
   assert.ok(sim.cars[0].edge !== edge || sim.cars[0].dist > 90);
 });
 
+test('at a red light cars stop on the line or clear the junction, and never move backwards', () => {
+  const graph = buildRoadGraph([
+    { points: [[0, 0], [100, 0]], y: [4, 4], width: 12, speed: 10, cls: 1, oneway: true, drive: true, bridge: false },
+    { points: [[100, 0], [100, -40]], y: [4, 4], width: 12, speed: 10, cls: 1, oneway: false, drive: true, bridge: false },
+  ], [{ x: 100, z: 0 }]);
+  const simGraph = prepareGraph({ nodes: graph.nodes, edges: graph.edges });
+  const edge = simGraph.edges.findIndex((item) => item.length > 50 && Math.hypot(item.path.pts[0].x, item.path.pts[0].z) < 5);
+  const length = simGraph.edges[edge].length;
+  const line = length - 6.5;
+  // Start positions from far back to just short of the node, at several speeds.
+  for (const dist of [40, 70, 80, line - 6, line - 3, line - 1, line + 1, line + 4]) {
+    for (const speed of [0, 4, 8, 11]) {
+      const sim = createSim(simGraph, { count: 1, seed: 2 });
+      const car = sim.cars[0];
+      Object.assign(car, { edge, dist, speed, stopping: false });
+      sim.time = 0.2; // red for east-west traffic until 7 s
+      let last = dist;
+      let stopped = false;
+      for (let i = 0; i < 60 && sim.time < 6.9; i++) {
+        stepSim(sim, 1 / 30);
+        if (car.edge !== edge) break;
+        assert.ok(car.dist >= last - 1e-9, `moved back from ${last} to ${car.dist} (start ${dist}, ${speed} m/s)`);
+        if (car.stopping) stopped = true;
+        if (stopped) assert.ok(car.dist <= line + 1e-6, `passed the line while stopping (start ${dist}, ${speed} m/s)`);
+        last = car.dist;
+      }
+      // Past the line there is no stopping any more: the car clears the junction.
+      if (dist > line && speed > 0) assert.equal(stopped, false, `start ${dist}`);
+    }
+  }
+});
+
 test('followers do not pass the car ahead', () => {
   const prepared = prepareGraph({
     nodes: [
