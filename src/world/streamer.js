@@ -153,9 +153,17 @@ export async function loadCity(area, base) {
   });
   checkTileVersion(manifest);
   // The ~15 MB road graph is fetched and parsed by the traffic worker.
+  const get = (name) => fetch(`${root}${name}`).then((r) => {
+    if (!r.ok) throw new Error(`${name} 返回 ${r.status}`);
+    return r;
+  });
   const [terrainBuf, rails] = await Promise.all([
-    fetch(`${root}terrain.tile`).then((r) => r.arrayBuffer()),
-    fetch(`${root}rails.json`).then((r) => r.json()),
+    get('terrain.tile').then((r) => r.arrayBuffer()),
+    // The city stands without its railways.
+    get('rails.json').then((r) => r.json()).catch((error) => {
+      console.warn('No railways:', error);
+      return { lines: [] };
+    }),
   ]);
   return { manifest, terrain: decodeTerrain(terrainBuf), rails, root };
 }

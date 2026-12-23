@@ -281,6 +281,8 @@ function flyTo(position, target) {
   _haveView = false;
 }
 
+let indexLoaded = false;
+
 async function boot() {
   let index;
   try {
@@ -288,6 +290,7 @@ async function boot() {
     if (!res.ok) throw new Error('missing index');
     index = await res.json();
     if (!index.areas?.length) throw new Error('empty index');
+    indexLoaded = true;
   } catch {
     gate.hidden = false;
     statsEl.textContent = '尚未编译城市数据';
@@ -435,6 +438,11 @@ applySun();
 boot().catch((error) => {
   console.error(error);
   if (Array.isArray(error?.problem)) { showProblem(...error.problem); return; }
+  // Past the index there is data on disk: "nothing compiled yet" would mislead.
+  if (indexLoaded) {
+    showProblem('城市数据加载失败', `${error?.message || error}。确认开发服务器还在运行、数据编译完整，然后刷新页面。`);
+    return;
+  }
   gate.hidden = false;
   statsEl.textContent = error.message;
 });
