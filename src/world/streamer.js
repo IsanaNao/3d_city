@@ -545,22 +545,28 @@ export function createStreamer({ scene, getView }) {
       // drop the north and south ends once they left a 420 m disc.
       const reach = Math.min(cap, Math.max(780, dist * 0.85, altitude > 400 ? altitude * 0.9 : 0));
       const want = new Set();
-      const cover = (x, z, radius) => {
+      // Loaded tiles stay until they are a tile beyond what is wanted. With
+      // one edge for both, panning a little back and forth over a tile
+      // boundary dropped and re-meshed a whole row each time.
+      const keep = new Set();
+      const cover = (set, x, z, radius) => {
         const [tx, tz] = tileOf(x, z);
         const r = Math.ceil(radius / TILE);
         for (let i = tx - r; i <= tx + r; i++) {
           for (let j = tz - r; j <= tz + r; j++) {
             const key = tileKey(i, j);
-            if (known.has(key)) want.add(key);
+            if (known.has(key)) set.add(key);
           }
         }
       };
-      cover(target.x, target.z, reach);
-      cover(camera.position.x, camera.position.z, reach * 0.65);
+      cover(want, target.x, target.z, reach);
+      cover(want, camera.position.x, camera.position.z, reach * 0.65);
+      cover(keep, target.x, target.z, reach + TILE);
+      cover(keep, camera.position.x, camera.position.z, reach * 0.65 + TILE);
       wanted = want;
       if (terrainMesh) updateTerrainLod(terrainMesh, camera);
       for (const group of loaded.values()) applyDistance(group, camera.position);
-      for (const key of [...loaded.keys()]) if (!want.has(key)) unload(key);
+      for (const key of [...loaded.keys()]) if (!keep.has(key)) unload(key);
       for (const key of loading) if (!want.has(key)) loader.cancel(key);
       for (const key of retries.keys()) if (!want.has(key)) retries.delete(key);
       const now = performance.now();
