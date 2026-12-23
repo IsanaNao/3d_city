@@ -87,6 +87,8 @@ export function createPost(renderer, scene, camera, { ao = true } = {}) {
   const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
   composer.addPass(new RenderPass(scene, camera));
   let aoPass = null;
+  let aoAllowed = true;
+  let interactive = false;
   if (ao) {
     aoPass = new N8AOPostPass(scene, camera, window.innerWidth, window.innerHeight);
     Object.assign(aoPass.configuration, {
@@ -109,7 +111,15 @@ export function createPost(renderer, scene, camera, { ao = true } = {}) {
     composer,
     ao: aoPass,
     setSize(w, h) { composer.setSize(w, h); },
-    setInteractive(on) { if (aoPass) aoPass.enabled = !on; },
+    // AO is off while the camera moves, and off for good at low quality.
+    setInteractive(on) {
+      interactive = on;
+      if (aoPass) aoPass.enabled = aoAllowed && !interactive;
+    },
+    setQuality({ ao: allowed }) {
+      aoAllowed = allowed;
+      if (aoPass) aoPass.enabled = aoAllowed && !interactive;
+    },
     // env: the Environment for this frame; ground: the height fog sits on.
     apply(env, ground) {
       balance.uniforms.get('gain').value.copy(env.balance).multiplyScalar(env.exposure);

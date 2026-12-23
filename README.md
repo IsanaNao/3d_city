@@ -76,6 +76,8 @@ npm run dev
 - 「俯瞰 / 外滩 / 陆家嘴」是三个固定机位。地址栏也可以直接指定：`?view=overview`、`?view=bund`、`?view=lujiazui`，以及 `?time=21` 或 `?night=1`。`?sky=dusk` 固定傍晚的暖霾，`?sky=clear` 保持晴空。`?pearl=red|magenta|blue|purple|gold|green|rainbow|gradient|wave|spin|alternate` 把明珠夜景灯光钉在一种配色或图案上，方便截图；不写则按时刻循环。
 - 任意机位：`?cam=x,y,z&look=x,y,z`（局部米制坐标，X 向东、Y 向上、Z 向南），方便截图和多角度录屏复现同一个画面。
 - 画质开关：`?ao=0` 关闭环境光遮蔽，`?mirror=0` 关闭江面实时倒影（这两项最耗 GPU），`?clouds=0.5` 打开程序化云层，`?photo=0` 关闭照片纹理。
+- 自适应画质：镜头静止时如果帧率持续低于约 25 fps，会逐级降低分辨率，最后关掉环境光遮蔽；持续高于约 50 fps 再逐级恢复。降档时状态栏会显示「画质 80%」之类的提示。`?adaptive=0` 关闭自适应，始终用满画质（截图对比时建议加上）。
+- 手机上设置面板默认收起成时间条，点「展开」查看其余选项。
 
 还没有瓦片时，页面会停在说明，而不是黑屏。
 

@@ -15,6 +15,7 @@ import {
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
 import { createLayout } from './app/layout.js';
+import { createQualityGovernor } from './app/quality.js';
 import { warmShaders } from './app/warmup.js';
 import { createStreets } from './app/streets.js';
 import { syncBridgeNight } from './world/bridges.js';
@@ -41,7 +42,8 @@ const trainsBox = document.querySelector('#trains');
 
 installSkyLight();
 const renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, powerPreference: 'high-performance' });
-const idleDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+const fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+let idleDpr = fullDpr;
 renderer.setPixelRatio(idleDpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -87,8 +89,16 @@ let shadowWait = 0;
 let statsTimer = 0;
 let frame = 0;
 controls.addEventListener('start', () => { motionHold = 0.45; });
+// ?adaptive=0 keeps full quality whatever the frame rate.
+const quality = params.get('adaptive') === '0' ? null : createQualityGovernor({
+  onChange(settings) {
+    idleDpr = Math.max(0.75, fullDpr * settings.scale);
+    post.setQuality(settings);
+    applyResolution();
+  },
+});
 function applyResolution() {
-  renderer.setPixelRatio(motionOn ? 1 : idleDpr);
+  renderer.setPixelRatio(motionOn ? Math.min(1, idleDpr) : idleDpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   post.setSize(window.innerWidth, window.innerHeight);
   post.setInteractive(motionOn);
@@ -390,7 +400,8 @@ boot().catch((error) => {
 
 renderer.setAnimationLoop(() => {
   clock.update();
-  const dt = Math.min(0.05, clock.getDelta());
+  const frameDt = clock.getDelta();
+  const dt = Math.min(0.05, frameDt);
   cityUniforms.uTime.value += dt;
   const moved = controls.update();
   keyboard.move(dt);
@@ -403,6 +414,7 @@ renderer.setAnimationLoop(() => {
     motionOn = interactive;
     applyResolution();
   }
+  if (running && quality) quality.sample(frameDt, !motionOn);
   if (running) {
     streamTimer += dt;
     if (streamTimer > 0.25) {
@@ -443,7 +455,8 @@ renderer.setAnimationLoop(() => {
     if (statsTimer > 0.5) {
       statsTimer = 0;
       const phase = env.night < 0.35 ? '白天' : env.dark < 0.75 ? '黄昏' : '夜晚';
-      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}`;
+      const reduced = quality?.level ? ` · 画质 ${Math.round(quality.settings.scale * 100)}%${quality.settings.ao ? '' : ' 无AO'}` : '';
+      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}${reduced}`;
     }
   }
   // An unload and a load between frames can leave the count unchanged.
