@@ -524,7 +524,8 @@ export function createStreamer({ scene, getView }) {
         for (const model of models.children) collision.add(model, { accelerate: true });
       }
       if (city.manifest.bridges?.length) {
-        scene.add(mergeChildren(createBridges(city.manifest.bridges)));
+        this.bridges = mergeChildren(createBridges(city.manifest.bridges));
+        scene.add(this.bridges);
       }
       if (city.manifest.embankments?.length) {
         scene.add(createEmbankments(city.manifest.embankments, grid, waterLevel));

@@ -15,6 +15,7 @@ import {
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
 import { showProblem } from './app/problem.js';
+import { pick } from './app/pick.js';
 import { createLayout } from './app/layout.js';
 import { createQualityGovernor } from './app/quality.js';
 import { warmShaders } from './app/warmup.js';
@@ -269,17 +270,6 @@ function showBuilding(hit) {
   showCard(info.name || '未命名建筑', `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`);
 }
 
-// The landmark a hit belongs to, if the hit part is drawn at all: the
-// raycaster does not skip hidden meshes such as the Pearl's night beams.
-function landmarkOf(object) {
-  let item = null;
-  for (let o = object; o; o = o.parent) {
-    if (!o.visible) return null;
-    item ??= o.userData.landmark;
-  }
-  return item;
-}
-
 function presetsFor(bounds) {
   const cx = (bounds.minX + bounds.maxX) / 2;
   const cz = (bounds.minZ + bounds.maxZ) / 2;
@@ -441,18 +431,9 @@ renderer.domElement.addEventListener('pointerup', (event) => {
   pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
   pointer.y = -(event.clientY / window.innerHeight) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObjects(streamer.pickables, false)[0];
-  // Landmarks stand in front of the buildings behind them: clicking the Pearl
-  // used to describe whatever ordinary block the ray reached after it.
-  let mark = null;
-  if (streamer.landmarks) {
-    for (const candidate of raycaster.intersectObject(streamer.landmarks, true)) {
-      const item = landmarkOf(candidate.object);
-      if (item) { mark = { distance: candidate.distance, item }; break; }
-    }
-  }
-  if (mark && (!hit || mark.distance <= hit.distance)) showCard(mark.item.name, `地标 · 约 ${Math.round(mark.item.h)} 米`);
-  else if (hit) showBuilding(hit);
+  const picked = pick(raycaster, streamer);
+  if (picked?.landmark) showCard(picked.landmark.name, `地标 · 约 ${Math.round(picked.landmark.h)} 米`);
+  else if (picked?.building) showBuilding(picked.building);
   else inspect.hidden = true;
 });
 
