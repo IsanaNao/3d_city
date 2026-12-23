@@ -424,9 +424,21 @@ window.addEventListener('resize', onResize);
   window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
     .addEventListener('change', () => { onResize(); watchPixelRatio(); }, { once: true });
 }());
-renderer.domElement.addEventListener('pointerdown', (event) => { press = [event.clientX, event.clientY]; });
+// A left click or a one-finger tap picks; a drag, a right-button pan or a
+// gesture with more than one finger down does not.
+const downPointers = new Set();
+renderer.domElement.addEventListener('pointerdown', (event) => {
+  // The first pointer of a new gesture: a lift that never arrived must not
+  // leave a stale pointer behind and block every later tap.
+  if (event.isPrimary) downPointers.clear();
+  downPointers.add(event.pointerId);
+  press = downPointers.size === 1 && event.button === 0 ? [event.clientX, event.clientY, event.pointerId] : null;
+});
+const lift = (event) => { downPointers.delete(event.pointerId); };
+renderer.domElement.addEventListener('pointercancel', (event) => { lift(event); press = null; });
 renderer.domElement.addEventListener('pointerup', (event) => {
-  if (!press) return;
+  lift(event);
+  if (!press || press[2] !== event.pointerId) return;
   const dx = event.clientX - press[0];
   const dy = event.clientY - press[1];
   press = null;
