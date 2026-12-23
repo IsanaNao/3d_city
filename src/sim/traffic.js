@@ -26,14 +26,19 @@ export function prepareGraph(data) {
     return { ...edge, path, head0, head1, length: path.length };
   }).filter((edge) => edge.length > 4);
   const out = Array.from({ length: (data.nodes || []).length }, () => []);
+  const incoming = new Uint32Array((data.nodes || []).length);
   edges.forEach((edge, index) => {
     if (out[edge.a]) out[edge.a].push(index);
+    if (edge.b < incoming.length) incoming[edge.b]++;
   });
+  // Where traffic enters the area: edges whose start no edge leads to, such
+  // as one-way streets cut by the area's edge.
+  const entries = edges.map((edge, index) => (incoming[edge.a] ? -1 : index)).filter((i) => i >= 0);
   const walks = (data.walks || []).map((edge) => {
     const path = pathFromFlat(edge.points);
     return { ...edge, path, length: path.length };
   }).filter((edge) => edge.length > 12);
-  return { nodes: data.nodes || [], edges, out, walks };
+  return { nodes: data.nodes || [], edges, out, walks, entries };
 }
 
 function weightedPick(items, rng) {
@@ -94,6 +99,21 @@ function spawn(sim, rng) {
     speed: edge.speed * 0.6,
     rate: 0.78 + rng() * 0.35,
   };
+}
+
+// A car that reaches a dead end leaves the area and comes back in at one
+// of its entries, behind any car still near the start, rather than
+// appearing in the middle of a street, possibly in full view.
+function reenter(sim, rng) {
+  const entries = sim.graph.entries || [];
+  for (let attempt = 0; attempt < 4 && entries.length; attempt++) {
+    const index = entries[Math.floor(rng() * entries.length)];
+    const edge = sim.graph.edges[index];
+    const first = sim.buckets?.get(index)?.[0];
+    if (first && first.dist < 12) continue;
+    return { edge: index, dist: 0, speed: edge.speed * 0.6, rate: 0.78 + rng() * 0.35, stopping: false };
+  }
+  return { ...spawn(sim, rng), stopping: false };
 }
 
 export function createSim(graph, { count = 80, seed = 1 } = {}) {
@@ -173,7 +193,7 @@ export function stepSim(sim, dt) {
     if (car.dist >= edge.length) {
       const next = pickNext(sim, edge);
       if (next == null) {
-        Object.assign(car, spawn(sim, sim.rng), { stopping: false });
+        Object.assign(car, reenter(sim, sim.rng));
         continue;
       }
       car.dist = Math.max(0, car.dist - edge.length);

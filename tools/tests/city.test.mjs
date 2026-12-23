@@ -149,6 +149,29 @@ test('at a red light cars stop on the line or clear the junction, and never move
   }
 });
 
+test('a car at a dead end comes back in at an entry to the area, not mid-street', () => {
+  // A one-way street into the area that ends inside it, and a two-way street elsewhere.
+  const graph = buildRoadGraph([
+    { points: [[0, 0], [100, 0]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: true, drive: true, bridge: false },
+    { points: [[0, 200], [300, 200]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: false, drive: true, bridge: false },
+  ], []);
+  const simGraph = prepareGraph({ nodes: graph.nodes, edges: graph.edges });
+  assert.equal(simGraph.entries.length, 1, 'only the one-way street enters the area');
+  const entry = simGraph.entries[0];
+  const sim = createSim(simGraph, { count: 1, seed: 3 });
+  const car = sim.cars[0];
+  Object.assign(car, { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
+  stepSim(sim, 0.1);
+  assert.equal(car.edge, entry);
+  assert.ok(car.dist < 1, `re-entered at ${car.dist}`);
+  // A second car arriving while the first is still at the entry falls back to a random spawn.
+  const two = createSim(simGraph, { count: 2, seed: 3 });
+  Object.assign(two.cars[0], { edge: entry, dist: 2, speed: 0 });
+  Object.assign(two.cars[1], { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
+  stepSim(two, 0.1);
+  assert.ok(two.cars[1].edge !== entry || two.cars[1].dist > 12, 'not on top of the waiting car');
+});
+
 test('followers do not pass the car ahead', () => {
   const prepared = prepareGraph({
     nodes: [
