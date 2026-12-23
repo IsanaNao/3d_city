@@ -197,6 +197,8 @@ function applyTime() {
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
   if (trainMesh) trainMesh.windows.material.emissiveIntensity = night * 1.2;
   clockEl.textContent = dateLabel + formatHour(hour);
+  // Screen readers would read the slider as "10.5".
+  timeInput.setAttribute('aria-valuetext', clockEl.textContent);
 }
 
 // Per frame: the time-of-day state when the hour moved, then the shadow
