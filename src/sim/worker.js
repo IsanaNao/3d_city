@@ -15,7 +15,7 @@ self.onmessage = async (event) => {
       const res = await fetch(msg.url);
       if (!res.ok) throw new Error(`roads.json ${res.status}`);
       const roads = await res.json();
-      streets = createStreets(roads);
+      streets = createStreets(roads, { crowdBox: msg.crowdBox });
       const segments = roadSegmentBuffer(roads);
       // The terrain's pavement paint needs every grid point's distance to a
       // carriageway; it is measured here rather than on the main thread.

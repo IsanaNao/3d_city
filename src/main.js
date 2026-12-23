@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { duskHaze, shanghaiClock, sunVector } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
-import { boatPose, createBoats, stepBoats } from './sim/crowd.js';
+import { BUND_CROWD, CENTRED_CROWD, boatPose, createBoats, inBundFrame, stepBoats } from './sim/crowd.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
 import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/materials.js';
 import { Environment, installSkyLight } from './world/environment.js';
@@ -380,7 +380,7 @@ async function boot() {
   } = city.terrain;
   streets.start(new URL(`${city.root}roads.json`, location.href).href, {
     originX, originZ, step, cols, rows,
-  });
+  }, inBundFrame(city.manifest.origin) ? BUND_CROWD : CENTRED_CROWD);
   applySun(true);
   // Compile every material now rather than when it first comes into view.
   // The mirror draws the same scene with the same programs as the view.

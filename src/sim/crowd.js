@@ -9,7 +9,21 @@ function midpoint(edge) {
   return p || { x: 0, z: 0 };
 }
 
-export function createCrowd(graph, { seed = 11 } = {}) {
+// The Bund area's origin, as in tools/pipeline/config.mjs (a test keeps the
+// two the same). Its crowd is placed in those coordinates. A manifest
+// without an origin is from before areas: the Bund.
+export const BUND_ORIGIN = [121.4978, 31.239];
+export function inBundFrame(origin) {
+  if (!origin) return true;
+  return Math.abs(origin.lon - BUND_ORIGIN[0]) < 1e-7 && Math.abs(origin.lat - BUND_ORIGIN[1]) < 1e-7;
+}
+
+// Where people walk in the Bund area: the riverfront and Lujiazui, which
+// lie west of its centre. Another area is centred on itself.
+export const BUND_CROWD = { minX: -1500, maxX: 900, minZ: -1100, maxZ: 1100 };
+export const CENTRED_CROWD = { minX: -1200, maxX: 1200, minZ: -1100, maxZ: 1100 };
+
+export function createCrowd(graph, { seed = 11, box = BUND_CROWD } = {}) {
   const walks = graph.walks || [];
   const edges = walks.length
     ? walks.filter((edge) => edge.length > 18)
@@ -19,7 +33,7 @@ export function createCrowd(graph, { seed = 11 } = {}) {
   const eligible = [];
   for (const edge of edges) {
     const mid = midpoint(edge);
-    const central = mid.x > -1500 && mid.x < 900 && Math.abs(mid.z) < 1100;
+    const central = mid.x > box.minX && mid.x < box.maxX && mid.z > box.minZ && mid.z < box.maxZ;
     if (!central || edge.cls > 4) continue;
     eligible.push(edge);
   }
