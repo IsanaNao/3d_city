@@ -20,6 +20,29 @@ const QUERIES = {
   land: (b) => `way["natural"="water"](${b});relation["natural"="water"](${b});way["waterway"="riverbank"](${b});relation["waterway"="riverbank"](${b});way["waterway"="river"](${b});way["leisure"~"^(park|garden|pitch|playground|plaza)$"](${b});relation["leisure"~"^(park|garden)$"](${b});way["landuse"~"^(grass|forest|meadow|recreation_ground|village_green|flowerbed)$"](${b});relation["landuse"~"^(grass|forest|meadow)$"](${b});way["natural"~"^(wood|scrub|wetland)$"](${b});way["man_made"="pier"](${b});way["place"="square"](${b});`,
 };
 
+// Hundreds of elevation requests go out one after another; one dropped
+// connection or a 429/5xx used to throw away the whole download (and, for
+// Terrarium, fall back to the much coarser Open-Meteo grid). A failed
+// request is tried again after a pause; a 4xx other than 429 is not.
+export async function fetchRetry(url, options = {}, { tries = 3, pause = 1500, timeout = 30000 } = {}) {
+  let last = null;
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    let res = null;
+    try {
+      res = await fetch(url, { ...options, signal: AbortSignal.timeout(timeout) });
+    } catch (error) {
+      last = error;
+    }
+    if (res?.ok) return res;
+    if (res) {
+      last = new Error(`${String(url).split('?')[0]} returned ${res.status}`);
+      if (res.status !== 429 && res.status < 500) throw last;
+    }
+    if (attempt < tries) await new Promise((resolve) => setTimeout(resolve, pause * attempt));
+  }
+  throw last;
+}
+
 function bboxString(bbox) {
   return `${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
 }
@@ -94,8 +117,7 @@ async function fetchTerrarium(area) {
   for (let x = range.x0; x <= range.x1; x++) {
     for (let y = range.y0; y <= range.y1; y++) {
       const url = `${TERRARIUM}/${range.z}/${x}/${y}.png`;
-      const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(30000) });
-      if (!res.ok) throw new Error(`terrain tile ${url} returned ${res.status}`);
+      const res = await fetchRetry(url, { headers: { 'User-Agent': USER_AGENT } });
       const png = readTerrarium(Buffer.from(await res.arrayBuffer()));
       tiles.set(`${x}_${y}`, png);
     }
@@ -125,8 +147,7 @@ async function fetchOpenMeteo(area) {
   for (let i = 0; i < coords.length; i += 80) {
     const batch = coords.slice(i, i + 80);
     const url = `https://api.open-meteo.com/v1/elevation?latitude=${batch.map((p) => p[0]).join(',')}&longitude=${batch.map((p) => p[1]).join(',')}`;
-    const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(30000) });
-    if (!res.ok) throw new Error(`open-meteo returned ${res.status}`);
+    const res = await fetchRetry(url, { headers: { 'User-Agent': USER_AGENT } });
     const json = await res.json();
     const values = json.elevation || [];
     for (let k = 0; k < batch.length; k++) heights[i + k] = values[k] ?? 4;
