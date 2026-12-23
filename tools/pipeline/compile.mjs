@@ -8,6 +8,7 @@ import { mulberry32 } from '../../src/shared/rng.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
 import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
 import { resolveArea } from './config.mjs';
+import { rawBbox, sameBbox } from './fetch.mjs';
 import { buildRoadGraph } from './graph.mjs';
 import {
   centroid, clipPolygon, clipPolyline, ensureWinding, finalizeRing, offsetSides,
@@ -1446,13 +1447,17 @@ export function writeCity(result, area) {
   fs.writeFileSync(indexPath, JSON.stringify(index, null, 2));
 }
 
-async function main() {
-  const area = resolveArea();
+export async function compileArea(area) {
   const osmPath = path.join(area.rawDir, 'osm.json');
   const demPath = path.join(area.rawDir, 'dem.bin');
   const metaPath = path.join(area.rawDir, 'dem.json');
   if (!fs.existsSync(osmPath) || !fs.existsSync(demPath)) {
-    throw new Error(`missing raw data in ${area.rawDir}. Run npm run fetch -- --area=${area.id} first.`);
+    throw new Error(`missing raw data in ${area.rawDir}. Run npm run pipeline with the same --area or --bbox first.`);
+  }
+  // Raw data for another box would be clipped to this one and leave holes.
+  const stored = rawBbox(area.rawDir);
+  if (stored && !sameBbox(stored, area.bbox)) {
+    throw new Error(`the raw data in ${area.rawDir} was downloaded for another box. Run npm run pipeline with the same --area or --bbox to fetch it again.`);
   }
   console.log(`compile ${area.id}`);
   const osm = JSON.parse(fs.readFileSync(osmPath, 'utf8'));
@@ -1468,7 +1473,7 @@ async function main() {
 }
 
 if (process.argv[1]?.endsWith('compile.mjs')) {
-  main().catch((error) => {
+  compileArea(resolveArea()).catch((error) => {
     console.error(error);
     process.exit(1);
   });

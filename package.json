@@ -14,7 +14,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4317 --strictPort",
     "fetch": "node tools/pipeline/fetch.mjs",
     "compile": "node --max-old-space-size=4096 tools/pipeline/compile.mjs",
-    "pipeline": "node tools/pipeline/fetch.mjs && node --max-old-space-size=4096 tools/pipeline/compile.mjs",
+    "pipeline": "node --max-old-space-size=4096 tools/pipeline/pipeline.mjs",
     "textures": "node tools/assets/fetch_textures.mjs",
     "test": "node tools/tests/run.mjs",
     "lint": "eslint ."

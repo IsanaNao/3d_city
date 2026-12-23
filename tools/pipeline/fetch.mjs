@@ -154,16 +154,33 @@ async function fetchDem(area) {
   }
 }
 
-async function main() {
-  const area = resolveArea();
+// The box the raw data was downloaded for. A cache for another box (the
+// area grew, or --bbox changed) is downloaded again instead of reused.
+export function rawBbox(rawDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(rawDir, 'area.json'), 'utf8')).bbox || null;
+  } catch {
+    return null;
+  }
+}
+
+export function sameBbox(a, b) {
+  return !!a && !!b && ['south', 'west', 'north', 'east'].every((k) => Math.abs(a[k] - b[k]) < 1e-9);
+}
+
+export async function fetchArea(area) {
   fs.mkdirSync(area.rawDir, { recursive: true });
   const osmPath = path.join(area.rawDir, 'osm.json');
   const demPath = path.join(area.rawDir, 'dem.bin');
   const metaPath = path.join(area.rawDir, 'dem.json');
-  if (!area.force && fs.existsSync(osmPath) && fs.existsSync(demPath) && fs.existsSync(metaPath)) {
+  const cached = fs.existsSync(osmPath) && fs.existsSync(demPath) && fs.existsSync(metaPath);
+  const stored = rawBbox(area.rawDir);
+  // Downloads from before area.json was written count as the area's own box.
+  if (!area.force && cached && (stored ? sameBbox(stored, area.bbox) : !area.custom)) {
     console.log(`using cached raw data in ${area.rawDir} (pass --force to download again)`);
     return;
   }
+  if (cached && !area.force) console.log('the cached raw data is for another box: downloading again');
   console.log(`fetch ${area.id}  ${area.bbox.south},${area.bbox.west} .. ${area.bbox.north},${area.bbox.east}`);
   const osm = await fetchOsm(area);
   fs.writeFileSync(osmPath, JSON.stringify({ elements: osm.elements }));
@@ -180,10 +197,11 @@ async function main() {
     valid: dem.grid.valid,
   }, null, 2));
   console.log(`elevation ${dem.grid.min.toFixed(1)}..${dem.grid.max.toFixed(1)} m from ${dem.source}`);
+  fs.writeFileSync(path.join(area.rawDir, 'area.json'), JSON.stringify({ bbox: area.bbox }, null, 2));
 }
 
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replaceAll('\\', '/'));
-if (isMain || process.argv[1]?.endsWith('fetch.mjs')) main().catch((error) => {
+if (isMain || process.argv[1]?.endsWith('fetch.mjs')) fetchArea(resolveArea()).catch((error) => {
   console.error(error);
   process.exit(1);
 });
