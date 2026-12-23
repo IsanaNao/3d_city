@@ -5,7 +5,7 @@ import { TILE, makeProjection, tileOf } from '../../src/shared/geo.js';
 import { KIND, ROOF } from '../../src/shared/kinds.js';
 import { buildBuildingGeometry } from '../../src/shared/meshbuild.js';
 import { classifyKind, defaultHeight, materialColour, parseColour, parseMetres, resolveVertical, roofColour, wallColor } from '../../src/shared/heights.js';
-import { blueHour, daylight, duskHaze, nightFactor, sunVector } from '../../src/shared/sun.js';
+import { blueHour, daylight, duskHaze, nightFactor, shanghaiClock, sunVector } from '../../src/shared/sun.js';
 import { NAMED_TOWERS } from '../../src/shared/towers.js';
 import { CROWN_RGB, PEARL_SCHEMES, pearlShow, SCHEME_RGB } from '../../src/shared/show.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
@@ -192,6 +192,46 @@ test('blue hour peaks a few degrees after sunset and leaves noon and night alone
   // At Shanghai midsummer, 19:45 is inside the window.
   const deg = sunVector(19.45, 172).altitude * 180 / Math.PI;
   assert.ok(blueHour(deg) > 0.9);
+});
+
+test('the sun rises and sets in Shanghai at the published times', () => {
+  // Published Shanghai times (UTC+8): sunrise and sunset at the solstices.
+  const horizon = -0.83 * Math.PI / 180;
+  const crossing = (from, to, day) => {
+    let a = from;
+    let b = to;
+    const above = (h) => sunVector(h, day).altitude > horizon;
+    const rising = !above(from);
+    for (let i = 0; i < 40; i++) {
+      const m = (a + b) / 2;
+      if (above(m) === rising) b = m; else a = m;
+    }
+    return a;
+  };
+  const near = (hours, hhmm, why) => {
+    const [h, m] = hhmm.split(':').map(Number);
+    assert.ok(Math.abs(hours - (h + m / 60)) < 6 / 60, `${why}: ${hours.toFixed(3)} vs ${hhmm}`);
+  };
+  near(crossing(3, 8, 172), '04:50', 'June sunrise');
+  near(crossing(17, 21, 172), '19:01', 'June sunset');
+  near(crossing(5, 9, 356), '06:51', 'December sunrise');
+  near(crossing(15, 19, 356), '16:56', 'December sunset');
+});
+
+test('Shanghai time and date do not depend on the visitor time zone', () => {
+  // 2026-12-23 09:30 UTC is 17:30 in Shanghai on the same day.
+  const now = shanghaiClock(new Date(Date.UTC(2026, 11, 23, 9, 30)));
+  assert.equal(now.hour, 17.5);
+  assert.equal(now.dayOfYear, 357);
+  assert.equal(now.month, 12);
+  assert.equal(now.day, 23);
+  // 20:00 UTC on 31 December is already New Year's Day in Shanghai.
+  const late = shanghaiClock(new Date(Date.UTC(2026, 11, 31, 20, 0)));
+  assert.equal(late.dayOfYear, 1);
+  assert.equal(late.hour, 4);
+  // At 17:30 on 23 December the sun is down; on the old fixed midsummer date it was up.
+  assert.ok(sunVector(now.hour, now.dayOfYear).altitude < 0);
+  assert.ok(sunVector(now.hour, 172).altitude > 0);
 });
 
 test('OSM colours parse from names, hex and short hex', () => {

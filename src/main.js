@@ -1,7 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { sunVector, duskHaze } from './shared/sun.js';
+import { duskHaze, shanghaiClock, sunVector } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
 import { boatPose, createBoats, stepBoats } from './sim/crowd.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
@@ -126,7 +126,10 @@ const signAtlas = makeSignAtlas();
 const signsMat = signMaterial(signAtlas);
 let hour = Number(params.get('time') ?? 10.5);
 if (params.get('night') === '1' && !params.has('time')) hour = 21;
-let dayOfYear = 172;
+// Midsummer unless asked: long days for the slider. "Now" takes today's date
+// in Shanghai, so a winter evening is dark at the right time.
+let dayOfYear = Math.min(366, Math.max(1, Math.round(Number(params.get('day')) || 172)));
+let dateLabel = '';
 let trafficOn = params.get('traffic') !== '0';
 let trainsOn = params.get('trains') !== '0';
 trafficBox.checked = trafficOn;
@@ -167,14 +170,6 @@ function formatHour(value) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-function shanghaiNow() {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date());
-  const h = Number(parts.find((p) => p.type === 'hour').value);
-  const m = Number(parts.find((p) => p.type === 'minute').value);
-  return h + m / 60;
-}
 
 const _sun = new THREE.Vector3();
 let litHour = NaN;
@@ -200,7 +195,7 @@ function applyTime() {
   streets.setNight(night);
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
   if (trainMesh) trainMesh.windows.material.emissiveIntensity = night * 1.2;
-  clockEl.textContent = formatHour(hour);
+  clockEl.textContent = dateLabel + formatHour(hour);
 }
 
 // Per frame: the time-of-day state when the hour moved, then the shadow
@@ -375,8 +370,12 @@ async function boot() {
 // The frame loop picks up a new hour, so the shadow redraw is not lost.
 timeInput.addEventListener('input', () => { hour = Number(timeInput.value); });
 document.querySelector('#now').addEventListener('click', () => {
-  hour = shanghaiNow();
+  const now = shanghaiClock();
+  hour = now.hour;
+  dayOfYear = now.dayOfYear;
+  dateLabel = `${now.month}月${now.day}日 `;
   timeInput.value = String(hour);
+  litHour = NaN;
 });
 document.querySelector('#night').addEventListener('click', () => {
   hour = hour > 16 || hour < 6 ? 10.5 : 21;
