@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { createLandmarks } from '../../src/world/landmarks.js';
 import { mergeChildren } from '../../src/world/merge.js';
-import { buildTerrainChunks, repaintTerrain, updateTerrainLod } from '../../src/world/terrainlod.js';
+import { buildTerrainChunks, repaintTerrain, terrainLevel, updateTerrainLod } from '../../src/world/terrainlod.js';
 import { createClusters } from '../../src/world/clusters.js';
 import { TILE } from '../../src/shared/geo.js';
 
@@ -155,4 +155,21 @@ test('unloading drops stale merged geometry immediately, even while the block is
   clusters.remove(replacement);
   assert.ok(a.userData.parts.building.visible);
   assert.equal(clusters.drawn, 0);
+});
+
+test('terrain detail does not swap back and forth at a distance limit', () => {
+  assert.equal(terrainLevel(500), 0);
+  assert.equal(terrainLevel(1500), 1);
+  assert.equal(terrainLevel(9000), 3);
+  // A camera hovering just either side of 1100 m keeps one level.
+  let level = terrainLevel(1099);
+  const seen = new Set();
+  for (const d of [1101, 1099, 1105, 1097, 1150, 1090]) { level = terrainLevel(d, level); seen.add(level); }
+  assert.deepEqual([...seen], [0]);
+  // Well past the limit it does turn coarser, and back inside it turns finer at once.
+  assert.equal(terrainLevel(1200, 0), 1);
+  assert.equal(terrainLevel(1099, 1), 0);
+  // A big jump lands on the right level directly.
+  assert.equal(terrainLevel(9000, 0), 3);
+  assert.equal(terrainLevel(300, 3), 0);
 });
