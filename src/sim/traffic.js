@@ -111,12 +111,12 @@ function reenter(sim, rng) {
   for (let attempt = 0; attempt < 4 && entries.length; attempt++) {
     const index = entries[Math.floor(rng() * entries.length)];
     const edge = sim.graph.edges[index];
-    const list = sim.buckets?.get(index);
-    if (list?.[0] && list[0].dist < 12) continue;
-    // Claim the entry for the rest of this step, so a second car reaching a
-    // dead end in the same step does not come in on top of this one.
-    if (list) list.unshift({ dist: 0 });
-    else sim.buckets?.set(index, [{ dist: 0 }]);
+    const first = sim.buckets?.get(index)?.[0];
+    if (first && first.dist < 12) continue;
+    // Claimed for the rest of this step, so a second car reaching a dead
+    // end in the same step does not come in on top of this one.
+    if (sim.claimed?.has(index)) continue;
+    sim.claimed?.add(index);
     return { edge: index, dist: 0, speed: edge.speed * 0.6, rate: 0.78 + rng() * 0.35, stopping: false };
   }
   return { ...spawn(sim, rng), stopping: false };
@@ -139,6 +139,7 @@ export function stepSim(sim, dt) {
   // Each car only needs the car just ahead on its edge. Sorting per edge once
   // and linking neighbours keeps the step linear in the number of cars.
   const buckets = sim.buckets || (sim.buckets = new Map());
+  (sim.claimed || (sim.claimed = new Set())).clear();
   for (const list of buckets.values()) list.length = 0;
   for (const car of sim.cars) {
     let list = buckets.get(car.edge);
