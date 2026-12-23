@@ -270,6 +270,7 @@ function showBuilding(hit) {
   showCard(info.name || '未命名建筑', `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`);
 }
 
+// Manifests from before presets were compiled in: the Bund area.
 function presetsFor(bounds) {
   const cx = (bounds.minX + bounds.maxX) / 2;
   const cz = (bounds.minZ + bounds.maxZ) / 2;

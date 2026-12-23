@@ -962,7 +962,14 @@ export function settleGround(grid, rings) {
   return { ...grid, heights: out };
 }
 
-function cameraPresets(buildings, bounds) {
+const BUND = [121.4905, 31.2400];
+const LUJIAZUI = [121.5015, 31.2370];
+const holds = (bbox, [lon, lat]) => !!bbox && lon > bbox.west && lon < bbox.east && lat > bbox.south && lat < bbox.north;
+
+// The two close views frame the tallest building from the west and from
+// the south-east. They are named after the Bund and Lujiazui only when the
+// area holds them; a box elsewhere in the city got buttons with those names.
+export function cameraPresets(buildings, bounds, bbox = null) {
   let focus = null;
   for (const building of buildings) {
     const h = building.topY - building.baseY;
@@ -984,14 +991,12 @@ function cameraPresets(buildings, bounds) {
       target: [focus.x, Math.min(70, focus.h * 0.1), focus.z - span * 0.04],
     },
     {
-      id: 'bund',
-      name: '外滩',
+      ...(holds(bbox, BUND) ? { id: 'bund', name: '外滩' } : { id: 'west', name: '西侧近景' }),
       position: [focus.x - 460, 130, focus.z + 150],
       target: [focus.x, Math.min(120, focus.h * 0.18), focus.z],
     },
     {
-      id: 'lujiazui',
-      name: '陆家嘴',
+      ...(holds(bbox, LUJIAZUI) ? { id: 'lujiazui', name: '陆家嘴' } : { id: 'southeast', name: '东南近景' }),
       position: [focus.x + 220, 165, focus.z + 260],
       target: [focus.x, Math.min(150, focus.h * 0.22), focus.z],
     },
@@ -1198,7 +1203,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     });
   }
 
-  const presets = cameraPresets(parsed.buildings, bounds);
+  const presets = cameraPresets(parsed.buildings, bounds, area.bbox);
   const manifest = {
     id: area.id,
     name: area.name,
