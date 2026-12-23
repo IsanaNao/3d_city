@@ -163,12 +163,20 @@ export function stepBoats(boats, dt) {
 
 const _boatPath = {};
 
+// Boats wrap from the end of their lane to its start, which lies at the
+// edge of the area. They shrink away over the last stretch and grow back
+// at the start, instead of vanishing at one end and appearing at the other.
+const FADE = 80;
+const edgeFade = (along, length) => Math.max(0, Math.min(1, Math.min(along, length - along) / FADE));
+
 // Pass `out` to reuse one pose object per boat across frames.
 export function boatPose(boat, out = {}) {
   if (!boat.path) {
     out.x = boat.x; out.y = boat.y; out.z = boat.z; out.dx = 0; out.dz = boat.dir || 1;
+    out.fade = edgeFade(boat.z - boat.z0, boat.z1 - boat.z0);
     return out;
   }
+  out.fade = edgeFade(boat.dist, boat.path.length || 1);
   const pose = samplePath(boat.path, boat.dist, _boatPath);
   const len = Math.hypot(pose.dx, pose.dz) || 1;
   const nx = -pose.dz / len;

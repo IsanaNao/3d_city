@@ -463,7 +463,7 @@ renderer.setAnimationLoop(() => {
       const meshes = [boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake];
       for (let i = 0; i < boats.length; i++) {
         const pose = boatPose(boats[i], _pose);
-        const boatScale = 0.78 + (i % 5) * 0.11;
+        const boatScale = (0.78 + (i % 5) * 0.11) * pose.fade;
         // One matrix per boat, shared by its four parts.
         setVehicleMatrix(boatMesh.body, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
         for (let k = 1; k < meshes.length; k++) meshes[k].setMatrixAt(i, boatMesh.dummy.matrix);
