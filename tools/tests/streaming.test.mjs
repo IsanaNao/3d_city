@@ -8,7 +8,7 @@ import { staticPropArrays } from '../../src/shared/propgeo.js';
 import { boundsOf, buildTile, indexedNormals, stripBankDrape, tileContext, tileTransferables } from '../../src/shared/tilebuild.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { pathFromFlat, samplePath } from '../../src/sim/path.js';
-import { trainPoses } from '../../src/sim/trains.js';
+import { createTrains, prepareLines, stepTrains, trainPoses } from '../../src/sim/trains.js';
 import { compileDataset } from '../pipeline/compile.mjs';
 import { BoxGeometry, BufferAttribute, BufferGeometry, CylinderGeometry } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -50,7 +50,7 @@ test('bisected path sampling matches the linear scan, wrapping and at vertices',
 
 test('train poses can reuse their array and pose objects', () => {
   const path = pathFromFlat([0, 0, 0, 500, 0, 0]);
-  const train = { line: { path, carriages: 4 }, dist: 200 };
+  const train = { line: { path, carriages: 4, loop: true }, dist: 200 };
   const first = trainPoses(train);
   const kept = first[0];
   const again = trainPoses(train, first);
@@ -249,4 +249,42 @@ test('the traffic worker sends the road distance field the ground paint used to 
   const ready = posted.find((m) => m.type === 'ready');
   assert.ok(ready, JSON.stringify(posted));
   assert.deepEqual(ready.nearRoad, expected);
+});
+
+test('trains keep moving: open lines run end to end and back with their carriages together', () => {
+  const open = prepareLines({ lines: [{ ref: '2', points: [0, 5, 0, 1000, 5, 0, 1000, 5, 1400] }] })[0];
+  assert.equal(open.loop, false);
+  assert.equal(open.carriages, 4);
+  const trains = createTrains([open]);
+  assert.equal(trains.length, 3);
+  const seen = new Set();
+  for (let step = 0; step < 6000; step++) {
+    stepTrains(trains, 0.1);
+    for (const train of trains) {
+      const poses = trainPoses(train);
+      for (const p of poses) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.z), `step ${step}`);
+      // Carriages stay 18 m apart along the track (never split across the line).
+      for (let i = 1; i < poses.length; i++) {
+        const gap = Math.hypot(poses[i].x - poses[i - 1].x, poses[i].z - poses[i - 1].z);
+        assert.ok(gap <= 18 + 1e-6 && gap > 12, `gap ${gap} at step ${step}`);
+      }
+      // The leading carriage faces the way the train moves.
+      const lead = poses[0];
+      const behind = poses[1];
+      assert.ok((lead.x - behind.x) * lead.dx + (lead.z - behind.z) * lead.dz > 0);
+      seen.add(train.dir);
+    }
+  }
+  assert.deepEqual([...seen].sort(), [-1, 1], 'trains turn back at the ends');
+});
+
+test('closed lines run round', () => {
+  const loop = prepareLines({ lines: [{ ref: '4', points: [0, 0, 0, 400, 0, 0, 400, 0, 400, 0, 0, 400, 0, 0, 0] }] })[0];
+  assert.equal(loop.loop, true);
+  const [train] = createTrains([loop]);
+  stepTrains([train], 1);
+  assert.equal(train.dist, train.speed);
+  for (let i = 0; i < 1000; i++) stepTrains([train], 0.5);
+  assert.ok(train.dist >= 0 && train.dist < loop.length);
+  assert.ok(trainPoses(train).every((p) => Number.isFinite(p.x)));
 });
