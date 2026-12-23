@@ -9,6 +9,7 @@ import { boundsOf, buildTile, indexedNormals, stripBankDrape, tileContext, tileT
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { pathFromFlat, samplePath } from '../../src/sim/path.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from '../../src/sim/trains.js';
+import { personPose, stepCrowd } from '../../src/sim/crowd.js';
 import { compileDataset } from '../pipeline/compile.mjs';
 import { BoxGeometry, BufferAttribute, BufferGeometry, CylinderGeometry } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -287,4 +288,23 @@ test('closed lines run round', () => {
   for (let i = 0; i < 1000; i++) stepTrains([train], 0.5);
   assert.ok(train.dist >= 0 && train.dist < loop.length);
   assert.ok(trainPoses(train).every((p) => Number.isFinite(p.x)));
+});
+
+test('people turn back at the end of the pavement instead of jumping to its start', () => {
+  const path = pathFromFlat([0, 0, 0, 30, 0, 0]);
+  const person = { edge: { path, length: 30 }, dist: 29, speed: 1.2, dir: 1, side: 1, offset: 0.6, phase: 0 };
+  const crowd = { people: [person] };
+  let last = personPose(person);
+  let turned = false;
+  for (let i = 0; i < 2000; i++) {
+    stepCrowd(crowd, 0.05);
+    const now = personPose(person);
+    // At most one step's walk between frames, and the same side of the pavement.
+    assert.ok(Math.hypot(now.x - last.x, now.z - last.z) <= 1.2 * 0.05 + 1e-9, `jump at ${i}`);
+    assert.ok(Math.abs(now.z - 0.6) < 1e-9);
+    assert.ok(now.dx * (person.dir) > 0, 'faces the way it walks');
+    if (person.dir < 0) turned = true;
+    last = now;
+  }
+  assert.ok(turned);
 });

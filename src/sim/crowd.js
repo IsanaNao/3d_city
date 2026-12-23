@@ -40,6 +40,7 @@ export function createCrowd(graph, { seed = 11 } = {}) {
           edge,
           dist,
           speed: 0.85 + rng() * 0.7,
+          dir: 1,
           side: 1,
           offset: (rng() * 2 - 1) * half,
           phase: rng() * Math.PI * 2,
@@ -53,26 +54,34 @@ export function createCrowd(graph, { seed = 11 } = {}) {
   return { people };
 }
 
+// People walk to the end of their stretch of pavement and turn back; they
+// used to jump from the end to the start.
 export function stepCrowd(crowd, dt) {
   if (!crowd) return;
   for (const person of crowd.people) {
-    person.dist += person.speed * dt;
-    if (person.dist > person.edge.length) person.dist -= person.edge.length;
+    const length = person.edge.length;
+    person.dist += person.speed * (person.dir ?? 1) * dt;
+    if (person.dist > length) { person.dist = Math.max(0, 2 * length - person.dist); person.dir = -1; }
+    if (person.dist < 0) { person.dist = Math.min(length, -person.dist); person.dir = 1; }
     person.phase += dt * (person.speed * 2.2);
   }
 }
 
 export function personPose(person) {
-  const pose = samplePath(person.edge.path, person.dist);
+  // samplePath wraps, so the far end itself would read as the start.
+  const pose = samplePath(person.edge.path, Math.min(person.dist, person.edge.path.length * (1 - 1e-9)));
+  // The offset follows the pavement's direction, not the walker's, so a
+  // person turning back stays in the same lane of the pavement.
   const len = Math.hypot(pose.dx, pose.dz) || 1;
   const nx = -pose.dz / len;
   const nz = pose.dx / len;
+  const facing = person.dir < 0 ? -1 : 1;
   return {
     x: pose.x + nx * person.offset * person.side,
     y: pose.y,
     z: pose.z + nz * person.offset * person.side,
-    dx: pose.dx,
-    dz: pose.dz,
+    dx: pose.dx * facing,
+    dz: pose.dz * facing,
     bob: Math.abs(Math.sin(person.phase)) * 0.05,
   };
 }
