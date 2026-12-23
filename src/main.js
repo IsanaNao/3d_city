@@ -424,7 +424,7 @@ window.addEventListener('resize', onResize);
   window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
     .addEventListener('change', () => { onResize(); watchPixelRatio(); }, { once: true });
 }());
-// A left click or a one-finger tap picks; a drag, a right-button pan or a
+// A left click or a one-finger tap picks; a drag, a right-button turn or a
 // gesture with more than one finger down does not.
 const downPointers = new Set();
 renderer.domElement.addEventListener('pointerdown', (event) => {
