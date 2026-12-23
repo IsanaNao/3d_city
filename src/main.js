@@ -42,7 +42,7 @@ const trainsBox = document.querySelector('#trains');
 
 installSkyLight();
 const renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, powerPreference: 'high-performance' });
-const fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+let fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
 let idleDpr = fullDpr;
 renderer.setPixelRatio(idleDpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -384,11 +384,23 @@ document.querySelector('#night').addEventListener('click', () => {
 trafficBox.addEventListener('change', () => { trafficOn = trafficBox.checked; });
 trainsBox.addEventListener('change', () => { trainsOn = trainsBox.checked; });
 
-window.addEventListener('resize', () => {
+function onResize() {
+  // A collapsed frame (a hidden iframe, a minimised pop-up) has no height:
+  // keep the last view rather than an infinite aspect ratio.
+  if (!window.innerWidth || !window.innerHeight) return;
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  // Browser zoom and moving to another screen change the pixel ratio.
+  fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  idleDpr = Math.max(0.75, fullDpr * (quality?.settings.scale ?? 1));
   applyResolution();
-});
+}
+window.addEventListener('resize', onResize);
+// Dragging the window to a screen with another pixel ratio sends no resize.
+(function watchPixelRatio() {
+  window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+    .addEventListener('change', () => { onResize(); watchPixelRatio(); }, { once: true });
+}());
 renderer.domElement.addEventListener('pointerdown', (event) => { press = [event.clientX, event.clientY]; });
 renderer.domElement.addEventListener('pointerup', (event) => {
   if (!press) return;
