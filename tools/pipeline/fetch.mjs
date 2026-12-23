@@ -75,15 +75,24 @@ async function postOverpass(endpoint, query) {
   return json;
 }
 
-async function overpass(query) {
+// The public servers turn busy clients away for a while (429, 504). With
+// every server tried once, one busy minute failed the whole download; the
+// list is now tried a second time after a pause.
+export async function overpass(query, { rounds = 2, pause = 20000 } = {}) {
   let last = null;
-  for (const endpoint of OVERPASS) {
-    try {
-      console.log(`  overpass ${endpoint}`);
-      return await postOverpass(endpoint, query);
-    } catch (error) {
-      last = error;
-      console.warn(`  failed: ${error.message}`);
+  for (let round = 0; round < rounds; round++) {
+    if (round) {
+      console.warn(`  every Overpass server failed; trying again in ${Math.round(pause / 1000)} s`);
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+    for (const endpoint of OVERPASS) {
+      try {
+        console.log(`  overpass ${endpoint}`);
+        return await postOverpass(endpoint, query);
+      } catch (error) {
+        last = error;
+        console.warn(`  failed: ${error.message}`);
+      }
     }
   }
   throw last;

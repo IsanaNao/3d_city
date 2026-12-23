@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fetchRetry, overpassProblem } from '../pipeline/fetch.mjs';
+import { fetchRetry, overpass, overpassProblem } from '../pipeline/fetch.mjs';
 
 test('an Overpass answer that timed out or ran out of memory is not taken as complete', () => {
   assert.equal(overpassProblem({ version: 0.6, elements: [] }), null);
@@ -39,4 +39,21 @@ test('elevation requests are tried again after a dropped connection or a 5xx, no
   answers.push(500, 500, 500);
   await assert.rejects(fetchRetry('https://e.test/d?x=1', {}, quick), /e\.test\/d returned 500/);
   assert.equal(calls, 3);
+});
+
+test('when every Overpass server is busy, the list is tried again after a pause', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (calls <= 3) return new Response('busy', { status: 429 });
+    return Response.json({ elements: [{ type: 'node', id: 1 }] });
+  });
+  const json = await overpass('[out:json];node(1);out;', { pause: 1 });
+  assert.equal(json.elements.length, 1);
+  assert.equal(calls, 4, 'three servers, then the first again');
+  calls = -100;
+  await assert.rejects(overpass('x', { rounds: 2, pause: 1 }), /429/);
+  assert.equal(calls, -94);
 });
