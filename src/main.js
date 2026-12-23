@@ -455,8 +455,9 @@ renderer.setAnimationLoop(() => {
     if (statsTimer > 0.5) {
       statsTimer = 0;
       const phase = env.night < 0.35 ? '白天' : env.dark < 0.75 ? '黄昏' : '夜晚';
+      const failing = streamer.failingCount ? ` · ${streamer.failingCount} 个街区加载失败，稍后重试` : '';
       const reduced = quality?.level ? ` · 画质 ${Math.round(quality.settings.scale * 100)}%${quality.settings.ao ? '' : ' 无AO'}` : '';
-      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}${reduced}`;
+      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}${reduced}${failing}`;
     }
   }
   // An unload and a load between frames can leave the count unchanged.

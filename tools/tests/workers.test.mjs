@@ -88,8 +88,11 @@ test('failed tiles back off, release their slot and reset on leaving the view', 
     assert.equal(requests().length, n + 1);
   }
   workers[0].reply({ type: 'failed', key: '0_0', message: '503' });
+  assert.equal(stream.failingCount, 1);
+  assert.equal(console.warn.mock.calls.length, 1, 'one warning per tile, not per retry');
   camera.position.x = 5000;
   stream.update();
+  assert.equal(stream.failingCount, 0, 'tiles out of view stop counting as failing');
   camera.position.x = 0;
   stream.update();
   assert.equal(stream.loadingCount, 1);
