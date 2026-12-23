@@ -296,6 +296,13 @@ async function boot() {
     return;
   }
   const areaId = params.get('area') || index.areas[0].id;
+  if (!index.areas.some((item) => item.id === areaId)) {
+    // A mistyped ?area= used to land on "no city data compiled yet".
+    const known = index.areas.map((item) => `${item.id}（${item.name}）`).join('、');
+    const error = new Error(`unknown area ${areaId}`);
+    error.problem = ['没有这个区域', `地址里的 area=${areaId} 还没有编译过。已有的区域：${known}。把地址里的 area 换成其中一个，或者去掉它。`];
+    throw error;
+  }
   const city = await loadCity(areaId, base);
   subtitle.textContent = city.manifest.name;
   document.title = `${city.manifest.name} · 上海三维`;
