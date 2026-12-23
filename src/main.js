@@ -14,6 +14,7 @@ import {
 } from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
+import { createLayout } from './app/layout.js';
 import { warmShaders } from './app/warmup.js';
 import { createStreets } from './app/streets.js';
 import { syncBridgeNight } from './world/bridges.js';
@@ -33,6 +34,7 @@ const statsEl = document.querySelector('#stats');
 const subtitle = document.querySelector('#subtitle');
 const credit = document.querySelector('#credit');
 const gate = document.querySelector('#gate');
+createLayout();
 const inspect = document.querySelector('#inspect');
 const trafficBox = document.querySelector('#traffic');
 const trainsBox = document.querySelector('#trains');

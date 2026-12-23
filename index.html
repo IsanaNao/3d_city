@@ -13,10 +13,12 @@
       <p id="subtitle">外滩 · 陆家嘴</p>
     </header>
     <section id="panel">
+      <button type="button" id="fold" aria-controls="panel-body" aria-expanded="true" hidden>收起</button>
       <label class="time">
         <span>时刻 <strong id="clock">10:30</strong></span>
         <input id="time" type="range" min="0" max="24" step="0.01" value="10.5" />
       </label>
+      <div id="panel-body">
       <div class="row">
         <button type="button" id="now">上海此刻</button>
         <button type="button" id="night">夜晚</button>
@@ -25,6 +27,7 @@
       <label class="check"><input id="trains" type="checkbox" checked /> 地铁 / 列车</label>
       <div class="presets" id="presets"></div>
       <p id="stats">正在准备城市…</p>
+      </div>
     </section>
     <aside id="inspect" hidden></aside>
     <p id="hint">拖拽平移 · 右键旋转 · 滚轮缩放 · WASD 移动 · N 切换日夜</p>
