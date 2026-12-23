@@ -394,7 +394,9 @@ async function boot() {
 timeInput.addEventListener('input', () => { hour = Number(timeInput.value); followClock = false; });
 // 上海此刻 keeps following the clock, so a page left open turns to dusk on
 // time, until the slider or the day/night button sets an hour by hand.
-let followClock = false;
+// ?time=now opens the page as if 上海此刻 had been pressed, for a screen
+// left on a wall.
+let followClock = params.get('time') === 'now';
 let clockCheck = 0;
 function readClock() {
   const now = shanghaiClock();
@@ -405,6 +407,7 @@ function readClock() {
   dateLabel = `${now.month}月${now.day}日 `;
   timeInput.value = String(hour);
 }
+if (followClock) readClock();
 document.querySelector('#now').addEventListener('click', () => {
   followClock = true;
   readClock();
