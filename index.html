@@ -6,13 +6,13 @@
     <title>上海 · 三维城市</title>
   </head>
   <body>
-    <div id="stage"></div>
+    <main id="stage" aria-label="三维城市视图"></main>
     <header id="title">
       <p class="eyebrow">OpenStreetMap · 公开高程</p>
       <h1>上海</h1>
       <p id="subtitle">外滩 · 陆家嘴</p>
     </header>
-    <section id="panel">
+    <section id="panel" aria-label="视图设置">
       <button type="button" id="fold" aria-controls="panel-body" aria-expanded="true" hidden>收起</button>
       <label class="time">
         <span>时刻 <strong id="clock">10:30</strong></span>
@@ -29,9 +29,9 @@
       <p id="stats">正在准备城市…</p>
       </div>
     </section>
-    <aside id="inspect" hidden></aside>
-    <p id="hint">拖拽平移 · 右键旋转 · 滚轮缩放 · WASD 移动 · N 切换日夜</p>
-    <p id="credit"></p>
+    <aside id="inspect" aria-label="所选建筑" aria-live="polite" hidden></aside>
+    <aside id="hint" aria-label="操作说明"><p>拖拽平移 · 右键旋转 · 滚轮缩放 · WASD 移动 · N 切换日夜 · 点击建筑查看信息</p></aside>
+    <footer id="credit"></footer>
     <div id="gate" hidden>
       <div>
         <h2>还没有可浏览的城市数据</h2>

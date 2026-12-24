@@ -27,7 +27,8 @@ const KIND_COLOR = {
 
 export function parseMetres(value) {
   if (value == null || value === '') return null;
-  const s = String(value).trim().toLowerCase();
+  // A decimal comma ("12,5") is common in European tagging.
+  const s = String(value).trim().toLowerCase().replace(/^(-?\d+),(\d{1,2})(?!\d)/, '$1.$2');
   if (!s || s === 'none' || s === 'no') return null;
   const m = s.match(/-?\d+(?:\.\d+)?/);
   if (!m) return null;

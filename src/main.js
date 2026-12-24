@@ -134,7 +134,10 @@ trainsBox.checked = trainsOn;
 timeInput.value = String(hour);
 
 const keyboard = createKeyboard({
-  camera, controls, onNight: () => document.querySelector('#night').click(),
+  camera,
+  controls,
+  onNight: () => document.querySelector('#night').click(),
+  onEscape: () => { inspect.hidden = true; },
 });
 const streets = createStreets({
   scene,

@@ -193,6 +193,54 @@ test('a tiny city compiles into decodable chunks', () => {
   assert.ok(bytes.length > 32);
 });
 
+test('odd OSM input compiles to finite geometry instead of throwing', () => {
+  const origin = [121.5, 31.24];
+  const proj = makeProjection(origin[0], origin[1]);
+  const ll = (p) => {
+    if (!p) return p;
+    const [lon, lat] = proj.unproject(p[0], p[1]);
+    return { lon, lat };
+  };
+  let id = 1;
+  const way = (tags, coords) => ({ type: 'way', id: id++, tags, geometry: coords && coords.map(ll) });
+  const square = (x0, z0, x1, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1], [x0, z0]];
+  const elements = [
+    way({ highway: 'primary' }, [[-150, 30], [150, 30]]),
+    way({ building: 'yes', height: '20' }, square(-60, -20, -30, 10)),
+    // Overpass gives null for a node it could not place; a hole in the ring
+    // used to throw and stop the whole compile.
+    way({ building: 'yes', height: '20' }, [[0, 40], null, [30, 70], [0, 70], [0, 40]]),
+    way({ highway: 'secondary' }, [[-100, -60], null, [100, -60]]),
+    { type: 'way', id: id++, tags: { building: 'yes' } },
+    way({ building: 'yes' }, []),
+    way({ building: 'yes' }, [[0, 0], [10, 0]]),
+    way({ building: 'yes' }, [[0, 0], [0, 0], [0, 0], [0, 0]]),
+    way({ building: 'yes' }, [[-90, -90], [-70, -70], [-90, -70], [-70, -90], [-90, -90]]),
+    ...['5;7', '10 m', '-3', 'NaN', '1e9', '', 'abc', '30 ft', 'Infinity'].map((h, i) => way({ building: 'yes', height: h }, square(-150 + i * 30, 100, -130 + i * 30, 120))),
+    ...['-2', '0', '3.5', 'x', '1e6'].map((l, i) => way({ building: 'yes', 'building:levels': l }, square(-150 + i * 30, 140, -130 + i * 30, 160))),
+    way({ building: 'yes', height: '10', min_height: '30' }, square(60, 100, 90, 130)),
+    way({ highway: 'primary', lanes: '99', layer: 'x', bridge: 'yes' }, [[-150, -100], [150, -100]]),
+    way({ highway: 'primary' }, [[-150, -110]]),
+    way({ railway: 'subway', ref: '2' }, [[0, 0], [0, 0]]),
+    { type: 'node', id: id++, lat: Number.NaN, lon: 121.5, tags: { highway: 'traffic_signals' } },
+    { type: 'node', id: id++, tags: { highway: 'traffic_signals' } },
+    { type: 'relation', id: id++, tags: { type: 'multipolygon', building: 'yes' }, members: [{ type: 'way', role: 'outer' }, { type: 'way', role: 'outer', geometry: [] }] },
+  ];
+  const grid = { originX: -400, originZ: -400, step: 40, cols: 20, rows: 20, heights: new Float32Array(400).fill(5) };
+  const area = { id: 'odd', name: '测试', description: '', bbox: { south: 31.235, west: 121.494, north: 31.245, east: 121.506 }, origin, terrainStep: 40 };
+  const city = compileDataset({ area, elements, grid, demSource: 'flat test' });
+  assert.ok(city.manifest.counts.buildings >= 15);
+  let numbers = 0;
+  const finite = (value, where) => {
+    if (typeof value === 'number') { numbers++; assert.ok(Number.isFinite(value), where); return; }
+    if (ArrayBuffer.isView(value)) { for (const v of value) { numbers++; assert.ok(Number.isFinite(v), where); } return; }
+    if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) finite(v, `${where}.${k}`);
+  };
+  for (const tile of city.tiles.values()) finite(decodeTile(encodeTileSafe(tile)), 'tile');
+  finite(city.roads, 'roads');
+  assert.ok(numbers > 1000);
+});
+
 test('building spikes in the elevation grid settle back to street level', () => {
   const cols = 8;
   const rows = 8;

@@ -876,56 +876,88 @@ export function settleGround(grid, rings) {
   const q25 = finite[Math.floor((finite.length - 1) * 0.25)];
   const low = q25 - 8;
   const high = q25 + 8;
-  const boxed = rings
-    .filter((ring) => ring && ring.length >= 3)
-    .map((ring) => ({ ring, box: ringBBox(ring) }));
-  const known = new Uint8Array(heights.length);
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const i = r * cols + c;
-      const h = heights[i];
-      if (!Number.isFinite(h) || h < low || h > high) continue;
-      const x = originX + c * step;
+  // Footprints are marked from each building's bounding box, not by testing
+  // every building at every grid point: the cost follows the area the
+  // buildings cover instead of grid points times buildings, which ran to
+  // minutes on a whole district. The test per point is the same.
+  const onBuilding = new Uint8Array(heights.length);
+  for (const ring of rings) {
+    if (!ring || ring.length < 3) continue;
+    const box = ringBBox(ring);
+    const c0 = Math.max(0, Math.floor((box.minX - originX) / step) - 1);
+    const c1 = Math.min(cols - 1, Math.ceil((box.maxX - originX) / step) + 1);
+    const r0 = Math.max(0, Math.floor((box.minZ - originZ) / step) - 1);
+    const r1 = Math.min(rows - 1, Math.ceil((box.maxZ - originZ) / step) + 1);
+    for (let r = r0; r <= r1; r++) {
       const z = originZ + r * step;
-      const onBuilding = boxed.some(({ ring, box }) => x >= box.minX && x <= box.maxX
-        && z >= box.minZ && z <= box.maxZ && pointInPoly(x, z, ring));
-      if (!onBuilding) known[i] = 1;
-    }
-  }
-  let trustCount = 0;
-  for (let i = 0; i < known.length; i++) trustCount += known[i];
-  if (trustCount < heights.length * 0.12) return { ...grid, heights };
-
-  const out = Float32Array.from(heights);
-  const limit = Math.max(cols, rows);
-  for (let pass = 0; pass < limit; pass++) {
-    let filled = 0;
-    const next = out.slice();
-    const nextKnown = known.slice();
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
+      if (z < box.minZ || z > box.maxZ) continue;
+      for (let c = c0; c <= c1; c++) {
         const i = r * cols + c;
-        if (known[i]) continue;
-        let sum = 0;
-        let count = 0;
-        for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const cc = c + dc;
-          const rr = r + dr;
-          if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) continue;
-          const j = rr * cols + cc;
-          if (!known[j]) continue;
-          sum += out[j];
-          count += 1;
-        }
-        if (!count) continue;
-        next[i] = sum / count;
-        nextKnown[i] = 1;
-        filled += 1;
+        if (onBuilding[i]) continue;
+        const x = originX + c * step;
+        if (x >= box.minX && x <= box.maxX && pointInPoly(x, z, ring)) onBuilding[i] = 1;
       }
     }
-    out.set(next);
-    known.set(nextKnown);
-    if (!filled) break;
+  }
+  const known = new Uint8Array(heights.length);
+  let trustCount = 0;
+  for (let i = 0; i < heights.length; i++) {
+    const h = heights[i];
+    if (!Number.isFinite(h) || h < low || h > high || onBuilding[i]) continue;
+    known[i] = 1;
+    trustCount += 1;
+  }
+  if (trustCount < heights.length * 0.12) return { ...grid, heights };
+
+  // Untrusted cells take the mean of their trusted neighbours, one ring of
+  // cells per pass, so each pass reads only what earlier passes settled.
+  // Only the cells next to settled ground are visited.
+  const out = Float32Array.from(heights);
+  const NEIGHBOURS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const queued = new Uint8Array(heights.length);
+  let frontier = [];
+  const enqueueAround = (i, list) => {
+    const c = i % cols;
+    const r = (i - c) / cols;
+    for (const [dc, dr] of NEIGHBOURS) {
+      const cc = c + dc;
+      const rr = r + dr;
+      if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) continue;
+      const j = rr * cols + cc;
+      if (known[j] || queued[j]) continue;
+      queued[j] = 1;
+      list.push(j);
+    }
+  };
+  for (let i = 0; i < known.length; i++) if (known[i]) enqueueAround(i, frontier);
+  const values = [];
+  // As many passes as before: a far corner may stay as it was.
+  for (let pass = Math.max(cols, rows); pass > 0 && frontier.length; pass--) {
+    values.length = 0;
+    for (const i of frontier) {
+      const c = i % cols;
+      const r = (i - c) / cols;
+      let sum = 0;
+      let count = 0;
+      for (const [dc, dr] of NEIGHBOURS) {
+        const cc = c + dc;
+        const rr = r + dr;
+        if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) continue;
+        const j = rr * cols + cc;
+        if (!known[j]) continue;
+        sum += out[j];
+        count += 1;
+      }
+      values.push(sum / count);
+    }
+    // Commit the whole ring at once, then queue the next one.
+    for (let k = 0; k < frontier.length; k++) {
+      out[frontier[k]] = values[k];
+      known[frontier[k]] = 1;
+    }
+    const next = [];
+    for (const i of frontier) enqueueAround(i, next);
+    frontier = next;
   }
   return { ...grid, heights: out };
 }

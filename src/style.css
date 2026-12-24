@@ -87,6 +87,7 @@ button:hover { border-color: var(--brass); }
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6);
 }
 #hint { left: 20px; bottom: 28px; }
+#hint p { margin: 0; }
 #credit { right: 18px; bottom: 16px; max-width: min(420px, 46vw); text-align: right; }
 #credit a { color: var(--brass); }
 
