@@ -405,7 +405,8 @@ export function createStreamer({ scene, getView }) {
       const previous = retries.get(key);
       const delay = previous ? Math.min(60000, previous.delay * 2) : 1000;
       retries.set(key, { delay, at: performance.now() + delay });
-      console.warn(message);
+      // Once per tile: a broken server would otherwise log every retry.
+      if (!previous) console.warn(message);
     }
     pump();
   }
@@ -475,6 +476,8 @@ export function createStreamer({ scene, getView }) {
     get loadedCount() { return loaded.size; },
     get loadingCount() { return loading.size + queue.length; },
     get total() { return known.size; },
+    // Tiles in view whose last load failed and that wait to retry.
+    get failingCount() { return retries.size; },
     pickables,
     async start(city, atlas) {
       root = city.root;

@@ -9,9 +9,13 @@ import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/material
 import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
 import { LampLight, lampWarmScene } from './world/lamplight.js';
-import { DETAIL_LAYER, WaterMirror, WATER_LAYER } from './world/mirror.js';
+import {
+  DETAIL_LAYER, VIEW_CLIP, WaterMirror, WATER_LAYER,
+} from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
+import { createLayout } from './app/layout.js';
+import { createQualityGovernor } from './app/quality.js';
 import { warmShaders } from './app/warmup.js';
 import { createStreets } from './app/streets.js';
 import { syncBridgeNight } from './world/bridges.js';
@@ -31,13 +35,15 @@ const statsEl = document.querySelector('#stats');
 const subtitle = document.querySelector('#subtitle');
 const credit = document.querySelector('#credit');
 const gate = document.querySelector('#gate');
+createLayout();
 const inspect = document.querySelector('#inspect');
 const trafficBox = document.querySelector('#traffic');
 const trainsBox = document.querySelector('#trains');
 
 installSkyLight();
 const renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, powerPreference: 'high-performance' });
-const idleDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+const fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+let idleDpr = fullDpr;
 renderer.setPixelRatio(idleDpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -71,6 +77,8 @@ if (params.get('photo') !== '0') {
 const env = new Environment(scene, renderer);
 const post = createPost(renderer, scene, camera, { ao: params.get('ao') !== '0' });
 const lampLight = new LampLight(renderer);
+// Same plane count as the mirror's, so both draw with the same programs.
+renderer.clippingPlanes = VIEW_CLIP;
 const mirror = new WaterMirror(renderer);
 mirror.enabled = params.get('mirror') !== '0';
 let motionHold = 0;
@@ -81,8 +89,16 @@ let shadowWait = 0;
 let statsTimer = 0;
 let frame = 0;
 controls.addEventListener('start', () => { motionHold = 0.45; });
+// ?adaptive=0 keeps full quality whatever the frame rate.
+const quality = params.get('adaptive') === '0' ? null : createQualityGovernor({
+  onChange(settings) {
+    idleDpr = Math.max(0.75, fullDpr * settings.scale);
+    post.setQuality(settings);
+    applyResolution();
+  },
+});
 function applyResolution() {
-  renderer.setPixelRatio(motionOn ? 1 : idleDpr);
+  renderer.setPixelRatio(motionOn ? Math.min(1, idleDpr) : idleDpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   post.setSize(window.innerWidth, window.innerHeight);
   post.setInteractive(motionOn);
@@ -187,6 +203,22 @@ function applyTime() {
 // Per frame: the time-of-day state when the hour moved, then the shadow
 // frustum and the height fog, which follow the camera. Returns true when the
 // shadow map needs redrawing.
+// Phones drop the WebGL context when the GPU is needed elsewhere, and
+// drivers reset. three.js uploads geometry and textures again on restore,
+// but what was drawn into render targets is gone: the per-frame ones
+// (mirror, lamp map, post) redraw by themselves, the sky reflection map and
+// the shadow map only when something changes, so they are forced here.
+const CONTEXT_LOST = '显卡暂时中断，正在恢复画面…';
+renderer.domElement.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault();
+  statsEl.textContent = CONTEXT_LOST;
+});
+renderer.domElement.addEventListener('webglcontextrestored', () => {
+  env.invalidateSky();
+  env.bakeSky();
+  renderer.shadowMap.needsUpdate = true;
+});
+
 function applySun(force = false) {
   if (force || hour !== litHour) applyTime();
   else env.bakeSky();
@@ -330,9 +362,9 @@ async function boot() {
   });
   applySun(true);
   // Compile every material now rather than when it first comes into view.
+  // The mirror draws the same scene with the same programs as the view.
   warmShaders(renderer, scene, [
     { camera },
-    ...(mirror.enabled ? [{ camera: mirror.camera, clipped: true }] : []),
     { scene: lampWarmScene(), camera: lampLight.camera },
   ]);
 }
@@ -384,7 +416,8 @@ boot().catch((error) => {
 
 renderer.setAnimationLoop(() => {
   clock.update();
-  const dt = Math.min(0.05, clock.getDelta());
+  const frameDt = clock.getDelta();
+  const dt = Math.min(0.05, frameDt);
   cityUniforms.uTime.value += dt;
   const moved = controls.update();
   keyboard.move(dt);
@@ -397,6 +430,7 @@ renderer.setAnimationLoop(() => {
     motionOn = interactive;
     applyResolution();
   }
+  if (running && quality) quality.sample(frameDt, !motionOn);
   if (running) {
     streamTimer += dt;
     if (streamTimer > 0.25) {
@@ -437,7 +471,10 @@ renderer.setAnimationLoop(() => {
     if (statsTimer > 0.5) {
       statsTimer = 0;
       const phase = env.night < 0.35 ? '白天' : env.dark < 0.75 ? '黄昏' : '夜晚';
-      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}`;
+      const failing = streamer.failingCount ? ` · ${streamer.failingCount} 个街区加载失败，稍后重试` : '';
+      const reduced = quality?.level ? ` · 画质 ${Math.round(quality.settings.scale * 100)}%${quality.settings.ao ? '' : ' 无AO'}` : '';
+      if (renderer.getContext().isContextLost()) statsEl.textContent = CONTEXT_LOST;
+      else statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}${reduced}${failing}`;
     }
   }
   // An unload and a load between frames can leave the count unchanged.
