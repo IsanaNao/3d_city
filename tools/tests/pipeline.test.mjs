@@ -6,6 +6,7 @@ import test from 'node:test';
 import { parseArgs, parseBbox, rawRecord, resolveArea } from '../pipeline/config.mjs';
 import { fetchArea } from '../pipeline/fetch.mjs';
 import { compileArea } from '../pipeline/compile.mjs';
+import { decodeTerrain } from '../../src/shared/terrain.js';
 import { makeProjection } from '../../src/shared/geo.js';
 
 test('compiling without --bbox takes the box the raw data was downloaded for', () => {
@@ -130,9 +131,12 @@ test('the pipeline downloads and compiles the box it was given, and reuses the d
     // A run stopped while writing one answer leaves it cut short: it is asked for again.
     const cut = path.join(third.rawDir, 'osm-land.part.json');
     fs.writeFileSync(cut, fs.readFileSync(cut, 'utf8').slice(0, 20));
+    // A parseable but incomplete answer must also be downloaded again.
+    fs.writeFileSync(path.join(third.rawDir, 'osm-roads.part.json'),
+      JSON.stringify({ elements: [], remark: 'runtime error: timed out' }));
     const before = calls.length;
     await fetchArea(third);
-    assert.equal(calls.slice(before).filter((c) => c.includes('interpreter')).length, 1, 'only the cut answer is asked for again');
+    assert.equal(calls.slice(before).filter((c) => c.includes('interpreter')).length, 2, 'only damaged answers are asked for again');
     assert.ok(calls.length > before, 'an unfinished download is fetched again');
     assert.equal(rawRecord(third.rawDir).pending, undefined);
     assert.deepEqual(fs.readdirSync(third.rawDir).filter((f) => f.includes('.part.')), []);
@@ -143,4 +147,29 @@ test('the pipeline downloads and compiles the box it was given, and reuses the d
     console.warn = warn;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a short Open-Meteo batch is retried in place and preserves sample order', async (t) => {
+  const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), 'elevation-'));
+  t.after(() => fs.rmSync(rawDir, { recursive: true, force: true }));
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const area = { ...resolveArea(['--bbox=31.10,121.40,31.103,121.4035']), rawDir };
+  const network = fakeNetwork([]);
+  const batches = [];
+  let sample = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (!String(url).includes('open-meteo')) return network(url, options);
+    batches.push(url);
+    const count = new URL(url).searchParams.get('latitude').split(',').length;
+    if (batches.length === 2) return Response.json({ elevation: [7] });
+    return Response.json({ elevation: Array.from({ length: count }, () => sample++) });
+  });
+  await fetchArea(area);
+  assert.ok(batches.length >= 3);
+  assert.equal(batches[1], batches[2]);
+  assert.notEqual(batches[0], batches[1]);
+  const grid = decodeTerrain(fs.readFileSync(path.join(rawDir, 'dem.bin')));
+  assert.equal(grid.heights.length, sample);
+  assert.ok(grid.heights.every((h, i) => h === i));
 });

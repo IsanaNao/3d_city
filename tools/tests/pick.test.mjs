@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { pick } from '../../src/app/pick.js';
+import { createClusters } from '../../src/world/clusters.js';
 
 const box = (z, size = 10) => {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), new THREE.MeshBasicMaterial());
@@ -45,4 +46,28 @@ test('the nearest of building, landmark and bridge wins', () => {
   // A bridge deck in front hides the building and shows no card.
   assert.equal(pick(ray, scene({ bridgeZ: -50 })), null);
   assert.equal(pick(new THREE.Raycaster(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1)), plain), null);
+});
+
+test('distant merged buildings still pick the original tile and occlude landmarks', () => {
+  const view = scene({ landmarkZ: -160 });
+  const world = new THREE.Scene();
+  const clusters = createClusters(world);
+  const a = new THREE.Group();
+  const b = new THREE.Group();
+  for (const [group, mesh, tx] of [[a, view.building, 0], [b, box(-250), 1]]) {
+    group.add(mesh);
+    group.userData.parts = { building: mesh };
+    world.add(group);
+    clusters.add(group, tx, -1);
+  }
+  clusters.update(new THREE.Vector3(4000, 0, 0));
+  assert.equal(view.building.visible, false);
+  assert.equal(pick(ray, view)?.building?.object, view.building);
+  a.visible = false;
+  assert.equal(pick(ray, view)?.landmark?.id, 'pearl');
+  a.visible = true;
+  clusters.update(new THREE.Vector3());
+  assert.equal(pick(ray, view)?.building?.object, view.building);
+  view.building.visible = false;
+  assert.equal(pick(ray, view)?.landmark?.id, 'pearl');
 });

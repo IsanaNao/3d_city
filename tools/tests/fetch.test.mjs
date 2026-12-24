@@ -57,3 +57,18 @@ test('when every Overpass server is busy, the list is tried again after a pause'
   await assert.rejects(overpass('x', { rounds: 2, pause: 1 }), /429/);
   assert.equal(calls, -94);
 });
+
+test('elevation retries include reading and validating the HTTP 200 response body', async (t) => {
+  const replies = ['{"elevation":[1', '{"elevation":[1]}', '{"elevation":[1,2]}'];
+  t.mock.method(globalThis, 'fetch', async () => new Response(replies.shift()));
+  const values = await fetchRetry('https://e.test', {}, {
+    pause: 0,
+    read: async (res) => {
+      const { elevation } = await res.json();
+      if (elevation.length !== 2) throw new Error('incomplete batch');
+      return elevation;
+    },
+  });
+  assert.deepEqual(values, [1, 2]);
+  assert.equal(replies.length, 0);
+});

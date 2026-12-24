@@ -96,6 +96,14 @@ export function skyColors(altitude) {
   return { zenith, horizon, sun, day, night: nightFactor(altitude), sunset };
 }
 
+// Truncate once, in minutes. A whole minute represented in fractional
+// hours can land just below its integer boundary (e.g. 01:01).
+export function formatHour(hour) {
+  const minutes = Math.floor(hour * 60 + 1e-9) % 1440;
+  const h = Math.floor(minutes / 60);
+  return `${String(h).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
 // The time and date in Shanghai, whatever the visitor's own time zone.
 export function shanghaiClock(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-GB', {

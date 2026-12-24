@@ -164,17 +164,22 @@ test('a car at a dead end comes back in at an entry to the area, not mid-street'
   stepSim(sim, 0.1);
   assert.equal(car.edge, entry);
   assert.ok(car.dist < 1, `re-entered at ${car.dist}`);
-  // A second car arriving while the first is still at the entry falls back to a random spawn.
+  // A blocked car waits off the map until the entrance clears.
   const two = createSim(simGraph, { count: 2, seed: 3 });
   Object.assign(two.cars[0], { edge: entry, dist: 2, speed: 0 });
   Object.assign(two.cars[1], { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
   stepSim(two, 0.1);
-  assert.ok(two.cars[1].edge !== entry || two.cars[1].dist > 12, 'not on top of the waiting car');
+  assert.equal(carPose(two, two.cars[1]), null);
+  two.cars[0].dist = 15;
+  stepSim(two, 0.1);
+  assert.equal(two.cars[1].edge, entry);
+  assert.equal(two.cars[1].dist, 0);
   // Two cars reaching the dead end in the same step do not both come in at the entry.
   const pair = createSim(simGraph, { count: 2, seed: 3 });
   for (const car of pair.cars) Object.assign(car, { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
   stepSim(pair, 0.1);
-  assert.ok(pair.cars.filter((c) => c.edge === entry && c.dist < 12).length <= 1, 'two cars came in on top of each other');
+  assert.equal(pair.cars.filter((c) => c.edge === entry && c.dist < 12).length, 1);
+  assert.equal(pair.cars.filter((c) => carPose(pair, c) === null).length, 1);
 });
 
 test('a few metres of street between two others keep the network joined', () => {
@@ -465,4 +470,56 @@ test('close views are named after the Bund and Lujiazui only when the area holds
   assert.deepEqual(names({ south: 31.225, west: 121.465, north: 31.240, east: 121.482 }), ['overview:俯瞰', 'west:西侧近景', 'southeast:东南近景']);
   // Pudong only.
   assert.deepEqual(names({ south: 31.225, west: 121.495, north: 31.245, east: 121.515 }).slice(1), ['west:西侧近景', 'lujiazui:陆家嘴']);
+});
+
+test('a single simulation step preserves distance over multiple short connectors', () => {
+  const xs = [0, 20, 20.5, 21.25, 22, 100];
+  const graph = prepareGraph({
+    nodes: xs.map((x) => ({ x, y: 0, z: 0 })),
+    edges: xs.slice(1).map((x, i) => ({
+      a: i, b: i + 1, speed: 30, cls: 1, points: [xs[i], 0, 0, x, 0, 0],
+    })),
+  });
+  assert.equal(graph.edges.length, 5);
+  const sim = createSim(graph, { count: 1 });
+  const [car] = sim.cars;
+  Object.assign(car, { edge: 0, dist: 19.5, speed: 30, rate: 1 });
+  stepSim(sim, 0.1);
+  assert.equal(car.edge, 4);
+  assert.equal(car.dist, 0.5);
+  assert.equal(carPose(sim, car).x, 22.5);
+});
+
+test('a busy entrance cannot hide a free entrance even with repeated random picks', () => {
+  const graph = prepareGraph({
+    nodes: [{}, {}, {}, {}],
+    edges: [0, 1].map((i) => ({
+      a: i * 2, b: i * 2 + 1, speed: 10, cls: 2, points: [0, 0, 10 * i, 50, 0, 10 * i],
+    })),
+  });
+  const sim = createSim(graph, { count: 2 });
+  sim.rng = () => 0;
+  Object.assign(sim.cars[0], { edge: 0, dist: 1, speed: 0 });
+  Object.assign(sim.cars[1], { edge: 1, dist: 49.8, speed: 10 });
+  stepSim(sim, 0.1);
+  assert.equal(sim.cars[1].edge, 1);
+  assert.equal(sim.cars[1].dist, 0);
+});
+
+test('queued cars eventually return in order without sharing an entrance', () => {
+  const graph = prepareGraph({
+    nodes: [{}, {}],
+    edges: [{ a: 0, b: 1, speed: 14, cls: 2, points: [0, 0, 0, 60, 0, 0] }],
+  });
+  const sim = createSim(graph, { count: 60, seed: 9 });
+  for (const car of sim.cars) Object.assign(car, { dist: 59.95, speed: 12 });
+  const arrivals = [];
+  for (let i = 0; i < 6000; i++) {
+    stepSim(sim, 0.05);
+    const entering = sim.cars.filter((car) => car.edge === 0 && car.dist === 0);
+    assert.ok(entering.length <= 1);
+    if (entering.length) arrivals.push(entering[0]);
+  }
+  assert.ok(arrivals.length > sim.cars.length);
+  assert.deepEqual(arrivals.slice(0, sim.cars.length), sim.cars);
 });
