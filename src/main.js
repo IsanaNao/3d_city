@@ -125,7 +125,9 @@ const hazeFog = new THREE.Color(0.86, 0.78, 0.74);
 
 const signAtlas = makeSignAtlas();
 const signsMat = signMaterial(signAtlas);
-let hour = Number(params.get('time') ?? 10.5);
+// ?time=abc used to stop the start-up with NaN everywhere; -3 read as "-3:00".
+const askedHour = Number.parseFloat(params.get('time'));
+let hour = Number.isFinite(askedHour) ? ((askedHour % 24) + 24) % 24 : 10.5;
 if (params.get('night') === '1' && !params.has('time')) hour = 21;
 // Midsummer unless asked: long days for the slider. "Now" takes today's date
 // in Shanghai, so a winter evening is dark at the right time.
@@ -197,6 +199,8 @@ function applyTime() {
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
   if (trainMesh) trainMesh.windows.material.emissiveIntensity = night * 1.2;
   clockEl.textContent = dateLabel + formatHour(hour);
+  // Screen readers would read the slider as "10.5".
+  timeInput.setAttribute('aria-valuetext', clockEl.textContent);
 }
 
 // Per frame: the time-of-day state when the hour moved, then the shadow
@@ -279,6 +283,8 @@ function flyTo(position, target) {
   _haveView = false;
 }
 
+let indexLoaded = false;
+
 async function boot() {
   let index;
   try {
@@ -286,6 +292,7 @@ async function boot() {
     if (!res.ok) throw new Error('missing index');
     index = await res.json();
     if (!index.areas?.length) throw new Error('empty index');
+    indexLoaded = true;
   } catch {
     gate.hidden = false;
     statsEl.textContent = '尚未编译城市数据';
@@ -294,6 +301,13 @@ async function boot() {
     return;
   }
   const areaId = params.get('area') || index.areas[0].id;
+  if (!index.areas.some((item) => item.id === areaId)) {
+    // A mistyped ?area= used to land on "no city data compiled yet".
+    const known = index.areas.map((item) => `${item.id}（${item.name}）`).join('、');
+    const error = new Error(`unknown area ${areaId}`);
+    error.problem = ['没有这个区域', `地址里的 area=${areaId} 还没有编译过。已有的区域：${known}。把地址里的 area 换成其中一个，或者去掉它。`];
+    throw error;
+  }
   const city = await loadCity(areaId, base);
   subtitle.textContent = city.manifest.name;
   document.title = `${city.manifest.name} · 上海三维`;
@@ -426,6 +440,11 @@ applySun();
 boot().catch((error) => {
   console.error(error);
   if (Array.isArray(error?.problem)) { showProblem(...error.problem); return; }
+  // Past the index there is data on disk: "nothing compiled yet" would mislead.
+  if (indexLoaded) {
+    showProblem('城市数据加载失败', `${error?.message || error}。确认开发服务器还在运行、数据编译完整，然后刷新页面。`);
+    return;
+  }
   gate.hidden = false;
   statsEl.textContent = error.message;
 });

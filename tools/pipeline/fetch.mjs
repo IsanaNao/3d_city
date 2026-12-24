@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { encodeTerrain } from '../../src/shared/terrain.js';
-import { resolveArea } from './config.mjs';
+import { rawRecord, resolveArea, sameBbox } from './config.mjs';
 import { makeGrid, readTerrarium, sampleTerrarium, tileRange } from './dem.mjs';
 
 const OVERPASS = [
@@ -154,16 +154,24 @@ async function fetchDem(area) {
   }
 }
 
-async function main() {
-  const area = resolveArea();
+export async function fetchArea(area) {
   fs.mkdirSync(area.rawDir, { recursive: true });
   const osmPath = path.join(area.rawDir, 'osm.json');
   const demPath = path.join(area.rawDir, 'dem.bin');
   const metaPath = path.join(area.rawDir, 'dem.json');
-  if (!area.force && fs.existsSync(osmPath) && fs.existsSync(demPath) && fs.existsSync(metaPath)) {
+  const cached = fs.existsSync(osmPath) && fs.existsSync(demPath) && fs.existsSync(metaPath);
+  const record = rawRecord(area.rawDir);
+  // Downloads from before area.json was written count as the area's own box;
+  // one that did not finish counts as none.
+  const fits = record ? !record.pending && sameBbox(record.bbox, area.bbox) : !area.custom;
+  if (!area.force && cached && fits) {
     console.log(`using cached raw data in ${area.rawDir} (pass --force to download again)`);
     return;
   }
+  if (cached && !area.force) console.log('the cached raw data is for another box: downloading again');
+  // Until every file is written the raw data belongs to no box: a download
+  // that fails half-way must not leave the old box's record over new data.
+  fs.writeFileSync(path.join(area.rawDir, 'area.json'), JSON.stringify({ pending: true, bbox: area.bbox }));
   console.log(`fetch ${area.id}  ${area.bbox.south},${area.bbox.west} .. ${area.bbox.north},${area.bbox.east}`);
   const osm = await fetchOsm(area);
   fs.writeFileSync(osmPath, JSON.stringify({ elements: osm.elements }));
@@ -180,10 +188,11 @@ async function main() {
     valid: dem.grid.valid,
   }, null, 2));
   console.log(`elevation ${dem.grid.min.toFixed(1)}..${dem.grid.max.toFixed(1)} m from ${dem.source}`);
+  fs.writeFileSync(path.join(area.rawDir, 'area.json'), JSON.stringify({ bbox: area.bbox }, null, 2));
 }
 
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replaceAll('\\', '/'));
-if (isMain || process.argv[1]?.endsWith('fetch.mjs')) main().catch((error) => {
+if (isMain || process.argv[1]?.endsWith('fetch.mjs')) fetchArea(resolveArea()).catch((error) => {
   console.error(error);
   process.exit(1);
 });
