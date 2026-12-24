@@ -8,7 +8,8 @@ import { staticPropArrays } from '../../src/shared/propgeo.js';
 import { boundsOf, buildTile, indexedNormals, stripBankDrape, tileContext, tileTransferables } from '../../src/shared/tilebuild.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { pathFromFlat, samplePath } from '../../src/sim/path.js';
-import { trainPoses } from '../../src/sim/trains.js';
+import { createTrains, prepareLines, stepTrains, trainPoses } from '../../src/sim/trains.js';
+import { boatPose, createBoats, personPose, stepBoats, stepCrowd } from '../../src/sim/crowd.js';
 import { compileDataset } from '../pipeline/compile.mjs';
 import { BoxGeometry, BufferAttribute, BufferGeometry, CylinderGeometry } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -50,7 +51,7 @@ test('bisected path sampling matches the linear scan, wrapping and at vertices',
 
 test('train poses can reuse their array and pose objects', () => {
   const path = pathFromFlat([0, 0, 0, 500, 0, 0]);
-  const train = { line: { path, carriages: 4 }, dist: 200 };
+  const train = { line: { path, carriages: 4, loop: true }, dist: 200 };
   const first = trainPoses(train);
   const kept = first[0];
   const again = trainPoses(train, first);
@@ -249,4 +250,104 @@ test('the traffic worker sends the road distance field the ground paint used to 
   const ready = posted.find((m) => m.type === 'ready');
   assert.ok(ready, JSON.stringify(posted));
   assert.deepEqual(ready.nearRoad, expected);
+});
+
+test('trains keep moving: open lines run end to end and back with their carriages together', () => {
+  const open = prepareLines({ lines: [{ ref: '2', points: [0, 5, 0, 1000, 5, 0, 1000, 5, 1400] }] })[0];
+  assert.equal(open.loop, false);
+  assert.equal(open.carriages, 4);
+  const trains = createTrains([open]);
+  assert.equal(trains.length, 3);
+  const seen = new Set();
+  for (let step = 0; step < 6000; step++) {
+    stepTrains(trains, 0.1);
+    for (const train of trains) {
+      const poses = trainPoses(train);
+      for (const p of poses) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.z), `step ${step}`);
+      // Carriages stay 18 m apart along the track (never split across the line).
+      for (let i = 1; i < poses.length; i++) {
+        const gap = Math.hypot(poses[i].x - poses[i - 1].x, poses[i].z - poses[i - 1].z);
+        assert.ok(gap <= 18 + 1e-6 && gap > 12, `gap ${gap} at step ${step}`);
+      }
+      // The leading carriage faces the way the train moves.
+      const lead = poses[0];
+      const behind = poses[1];
+      assert.ok((lead.x - behind.x) * lead.dx + (lead.z - behind.z) * lead.dz > 0);
+      seen.add(train.dir);
+    }
+  }
+  assert.deepEqual([...seen].sort(), [-1, 1], 'trains turn back at the ends');
+});
+
+test('closed lines run round', () => {
+  const loop = prepareLines({ lines: [{ ref: '4', points: [0, 0, 0, 400, 0, 0, 400, 0, 400, 0, 0, 400, 0, 0, 0] }] })[0];
+  assert.equal(loop.loop, true);
+  const [train] = createTrains([loop]);
+  stepTrains([train], 1);
+  assert.equal(train.dist, train.speed);
+  for (let i = 0; i < 1000; i++) stepTrains([train], 0.5);
+  assert.ok(train.dist >= 0 && train.dist < loop.length);
+  assert.ok(trainPoses(train).every((p) => Number.isFinite(p.x)));
+});
+
+test('people turn back at the end of the pavement instead of jumping to its start', () => {
+  const path = pathFromFlat([0, 0, 0, 30, 0, 0]);
+  const person = { edge: { path, length: 30 }, dist: 29, speed: 1.2, dir: 1, side: 1, offset: 0.6, phase: 0 };
+  const crowd = { people: [person] };
+  let last = personPose(person);
+  let turned = false;
+  for (let i = 0; i < 2000; i++) {
+    stepCrowd(crowd, 0.05);
+    const now = personPose(person);
+    // At most one step's walk between frames, and the same side of the pavement.
+    assert.ok(Math.hypot(now.x - last.x, now.z - last.z) <= 1.2 * 0.05 + 1e-9, `jump at ${i}`);
+    assert.ok(Math.abs(now.z - 0.6) < 1e-9);
+    assert.ok(now.dx * (person.dir) > 0, 'faces the way it walks');
+    if (person.dir < 0) turned = true;
+    last = now;
+  }
+  assert.ok(turned);
+});
+
+test('boats shrink away at the ends of the river instead of jumping between them', () => {
+  const centre = [];
+  for (let z = -1600; z <= 1600; z += 50) centre.push([300 + Math.sin(z / 400) * 40, z]);
+  for (const boats of [createBoats(2, centre), createBoats(2, null)]) {
+    const last = boats.map((b) => boatPose(b, {}));
+    for (let step = 0; step < 6000; step++) {
+      stepBoats(boats, 0.1);
+      boats.forEach((boat, i) => {
+        const pose = boatPose(boat, {});
+        assert.ok(pose.fade >= 0 && pose.fade <= 1);
+        const moved = Math.hypot(pose.x - last[i].x, pose.z - last[i].z);
+        // A wrap is a jump of the whole river; the boat is invisible on both sides of it.
+        if (moved > 5) assert.ok(pose.fade < 0.05 && last[i].fade < 0.05, `visible jump of ${moved.toFixed(0)} m`);
+        last[i] = pose;
+      });
+    }
+  }
+});
+
+test('without a river centreline, boats keep only lanes that lie on water', () => {
+  assert.equal(createBoats(2, null).length, 9);
+  assert.equal(createBoats(2, null, { overWater: () => false }).length, 0);
+  // Water only west of x = -800: the lane at -900 stays, -760 and -420 go.
+  const boats = createBoats(2, null, { overWater: (x) => x < -800 });
+  assert.equal(boats.length, 3);
+  assert.ok(boats.every((b) => b.x === -900));
+});
+
+test('people walk around the centre of an area that is not the Bund', async () => {
+  const { AREAS } = await import('../pipeline/config.mjs');
+  const { BUND_ORIGIN, CENTRED_CROWD, createCrowd, inBundFrame } = await import('../../src/sim/crowd.js');
+  assert.deepEqual(BUND_ORIGIN, AREAS.bund.origin);
+  assert.ok(inBundFrame({ lon: AREAS.bund.origin[0], lat: AREAS.bund.origin[1] }));
+  assert.ok(!inBundFrame({ lon: 121.47, lat: 31.23 }));
+  // One pavement 1 km east of the centre: outside the Bund crowd window, inside a centred one.
+  const nodes = [{ x: 1000, y: 4, z: 0 }, { x: 1000, y: 4, z: 200 }];
+  const walks = [{ a: 0, b: 1, cls: 2, sidewalk: 3, points: [1000, 4, 0, 1000, 4, 200] }];
+  const { prepareGraph } = await import('../../src/sim/traffic.js');
+  const prepared = prepareGraph({ nodes, edges: [], walks });
+  assert.equal(createCrowd(prepared).people.length, 0);
+  assert.ok(createCrowd(prepared, { box: CENTRED_CROWD }).people.length > 0);
 });

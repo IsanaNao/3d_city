@@ -5,6 +5,7 @@ import {
 import { TILE, tileKey, tileOf } from '../shared/geo.js';
 import { KIND_NAME, PROP } from '../shared/kinds.js';
 import { decodeTerrain, sampleGrid } from '../shared/terrain.js';
+import { VERSION as TILE_VERSION } from '../shared/tileformat.js';
 import { buildTile, tileContext } from '../shared/tilebuild.js';
 import { createBuildingMaterial, createGroundMaterial, createRoadMaterial, createWaterMaterial } from './materials.js';
 import { lampPools, lampScene } from './lamplight.js';
@@ -129,16 +130,40 @@ function paintTerrain(sheet, roads) {
   return sheet;
 }
 
+// Tiles compiled by older code cannot be read. Every tile used to fail and
+// retry for ever behind a "loading failed, retrying" status; say once what
+// to do instead. Manifests from before the field was added hold version 3.
+export function checkTileVersion(manifest) {
+  const version = manifest.tileVersion ?? 3;
+  if (version === TILE_VERSION) return;
+  const error = new Error(`tile version ${version}, expected ${TILE_VERSION}`);
+  const command = manifest.id && manifest.id !== 'bund' ? `npm run compile -- --area=${manifest.id}` : 'npm run compile';
+  error.problem = [
+    '城市数据需要重新编译',
+    `这份数据是旧版代码编译的（瓦片格式 ${version}，现在的代码读取格式 ${TILE_VERSION}）。在项目目录运行 ${command}，然后刷新页面。`,
+  ];
+  throw error;
+}
+
 export async function loadCity(area, base) {
   const root = `${base}tiles/${area}/`;
   const manifest = await fetch(`${root}manifest.json`).then((r) => {
     if (!r.ok) throw new Error(`没有找到 ${area} 的 manifest`);
     return r.json();
   });
+  checkTileVersion(manifest);
   // The ~15 MB road graph is fetched and parsed by the traffic worker.
+  const get = (name) => fetch(`${root}${name}`).then((r) => {
+    if (!r.ok) throw new Error(`${name} 返回 ${r.status}`);
+    return r;
+  });
   const [terrainBuf, rails] = await Promise.all([
-    fetch(`${root}terrain.tile`).then((r) => r.arrayBuffer()),
-    fetch(`${root}rails.json`).then((r) => r.json()),
+    get('terrain.tile').then((r) => r.arrayBuffer()),
+    // The city stands without its railways.
+    get('rails.json').then((r) => r.json()).catch((error) => {
+      console.warn('No railways:', error);
+      return { lines: [] };
+    }),
   ]);
   return { manifest, terrain: decodeTerrain(terrainBuf), rails, root };
 }
@@ -405,7 +430,8 @@ export function createStreamer({ scene, getView }) {
       const previous = retries.get(key);
       const delay = previous ? Math.min(60000, previous.delay * 2) : 1000;
       retries.set(key, { delay, at: performance.now() + delay });
-      console.warn(message);
+      // Once per tile: a broken server would otherwise log every retry.
+      if (!previous) console.warn(message);
     }
     pump();
   }
@@ -452,14 +478,16 @@ export function createStreamer({ scene, getView }) {
     const { cx, cz } = group.userData;
     const flat = Math.hypot(eye.x - cx, eye.z - cz);
     const dist = Math.hypot(flat, Math.max(0, eye.y));
-    const near = dist < PROP_RANGE;
+    // Each switch has 8% of slack, so a camera resting at a limit does not
+    // make props or detailed trees blink in and out.
+    const near = group.userData.near ? dist < PROP_RANGE * 1.08 : dist < PROP_RANGE;
     if (near !== group.userData.near) {
       group.userData.near = near;
       for (const mesh of group.userData.props) mesh.visible = near;
     }
     const lod = group.userData.treeLod;
     if (!lod?.near) return;
-    const far = flat > 170;
+    const far = lod.near.visible ? flat > 170 * 1.08 : flat > 170;
     lod.near.visible = !far;
     if (lod.far) lod.far.visible = far && dist < TREE_RANGE;
   }
@@ -475,6 +503,8 @@ export function createStreamer({ scene, getView }) {
     get loadedCount() { return loaded.size; },
     get loadingCount() { return loading.size + queue.length; },
     get total() { return known.size; },
+    // Tiles in view whose last load failed and that wait to retry.
+    get failingCount() { return retries.size; },
     pickables,
     async start(city, atlas) {
       root = city.root;
@@ -494,7 +524,8 @@ export function createStreamer({ scene, getView }) {
         for (const model of models.children) collision.add(model, { accelerate: true });
       }
       if (city.manifest.bridges?.length) {
-        scene.add(mergeChildren(createBridges(city.manifest.bridges)));
+        this.bridges = mergeChildren(createBridges(city.manifest.bridges));
+        scene.add(this.bridges);
       }
       if (city.manifest.embankments?.length) {
         scene.add(createEmbankments(city.manifest.embankments, grid, waterLevel));
@@ -517,22 +548,28 @@ export function createStreamer({ scene, getView }) {
       // drop the north and south ends once they left a 420 m disc.
       const reach = Math.min(cap, Math.max(780, dist * 0.85, altitude > 400 ? altitude * 0.9 : 0));
       const want = new Set();
-      const cover = (x, z, radius) => {
+      // Loaded tiles stay until they are a tile beyond what is wanted. With
+      // one edge for both, panning a little back and forth over a tile
+      // boundary dropped and re-meshed a whole row each time.
+      const keep = new Set();
+      const cover = (set, x, z, radius) => {
         const [tx, tz] = tileOf(x, z);
         const r = Math.ceil(radius / TILE);
         for (let i = tx - r; i <= tx + r; i++) {
           for (let j = tz - r; j <= tz + r; j++) {
             const key = tileKey(i, j);
-            if (known.has(key)) want.add(key);
+            if (known.has(key)) set.add(key);
           }
         }
       };
-      cover(target.x, target.z, reach);
-      cover(camera.position.x, camera.position.z, reach * 0.65);
+      cover(want, target.x, target.z, reach);
+      cover(want, camera.position.x, camera.position.z, reach * 0.65);
+      cover(keep, target.x, target.z, reach + TILE);
+      cover(keep, camera.position.x, camera.position.z, reach * 0.65 + TILE);
       wanted = want;
       if (terrainMesh) updateTerrainLod(terrainMesh, camera);
       for (const group of loaded.values()) applyDistance(group, camera.position);
-      for (const key of [...loaded.keys()]) if (!want.has(key)) unload(key);
+      for (const key of [...loaded.keys()]) if (!keep.has(key)) unload(key);
       for (const key of loading) if (!want.has(key)) loader.cancel(key);
       for (const key of retries.keys()) if (!want.has(key)) retries.delete(key);
       const now = performance.now();

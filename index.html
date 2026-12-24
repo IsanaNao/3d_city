@@ -3,20 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="浏览器里的上海三维模型：外滩到陆家嘴的建筑、道路、地铁和黄浦江，随时间变化的日照与夜景，按右侧通行行驶的车辆。数据来自 OpenStreetMap。" />
+    <meta name="theme-color" content="#070b12" />
+    <!-- An inline icon: without one every visit asks for /favicon.ico and gets a 404. -->
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23070b12'/%3E%3Cpath d='M6 26V14h4v12zm6 0V8h4v18zm6 0V4h3v22zm5 0V12h3v14z' fill='%23e8b65a'/%3E%3C/svg%3E" />
     <title>上海 · 三维城市</title>
   </head>
   <body>
-    <div id="stage"></div>
+    <main id="stage" aria-label="三维城市视图"></main>
     <header id="title">
       <p class="eyebrow">OpenStreetMap · 公开高程</p>
       <h1>上海</h1>
       <p id="subtitle">外滩 · 陆家嘴</p>
     </header>
-    <section id="panel">
+    <section id="panel" aria-label="视图设置">
+      <button type="button" id="fold" aria-controls="panel-body" aria-expanded="true" hidden>收起</button>
       <label class="time">
         <span>时刻 <strong id="clock">10:30</strong></span>
         <input id="time" type="range" min="0" max="24" step="0.01" value="10.5" />
       </label>
+      <div id="panel-body">
       <div class="row">
         <button type="button" id="now">上海此刻</button>
         <button type="button" id="night">夜晚</button>
@@ -25,10 +31,11 @@
       <label class="check"><input id="trains" type="checkbox" checked /> 地铁 / 列车</label>
       <div class="presets" id="presets"></div>
       <p id="stats">正在准备城市…</p>
+      </div>
     </section>
-    <aside id="inspect" hidden></aside>
-    <p id="hint">拖拽平移 · 右键旋转 · 滚轮缩放 · WASD 移动 · N 切换日夜</p>
-    <p id="credit"></p>
+    <aside id="inspect" aria-label="所选建筑" aria-live="polite" hidden></aside>
+    <aside id="hint" aria-label="操作说明"><p class="for-mouse">拖拽平移 · 右键旋转 · 滚轮缩放 · WASD 移动 · N 切换日夜 · 点击建筑查看信息</p><p class="for-touch">单指平移 · 双指缩放和旋转 · 轻点建筑查看信息</p></aside>
+    <footer id="credit"></footer>
     <div id="gate" hidden>
       <div>
         <h2>还没有可浏览的城市数据</h2>
@@ -39,6 +46,6 @@ npm run dev</pre>
         <p>默认范围是外滩到陆家嘴。要换一块地方，改 <code>tools/pipeline/config.mjs</code> 里的边界，或运行 <code>npm run pipeline -- --bbox=南,西,北,东</code>。</p>
       </div>
     </div>
-    <script type="module" src="/src/main.js"></script>
+    <script type="module" src="/src/boot.js"></script>
   </body>
 </html>

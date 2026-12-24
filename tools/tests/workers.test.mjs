@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PerspectiveCamera, Scene, Vector3 } from 'three';
 import { createStreets } from '../../src/app/streets.js';
-import { encodeTile } from '../../src/shared/tileformat.js';
-import { createStreamer } from '../../src/world/streamer.js';
+import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
+import { checkTileVersion, createStreamer } from '../../src/world/streamer.js';
 
 function replaceGlobal(t, name, value) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -88,8 +88,11 @@ test('failed tiles back off, release their slot and reset on leaving the view', 
     assert.equal(requests().length, n + 1);
   }
   workers[0].reply({ type: 'failed', key: '0_0', message: '503' });
+  assert.equal(stream.failingCount, 1);
+  assert.equal(console.warn.mock.calls.length, 1, 'one warning per tile, not per retry');
   camera.position.x = 5000;
   stream.update();
+  assert.equal(stream.failingCount, 0, 'tiles out of view stop counting as failing');
   camera.position.x = 0;
   stream.update();
   assert.equal(stream.loadingCount, 1);
@@ -125,4 +128,115 @@ test('surviving worker keeps its tiles and takes over only the lost work', async
   stream.update();
   assert.equal(requests().length, 4, 'cancelled requests should not back off');
   assert.equal(stream.loadingCount, 2);
+});
+
+test('shader warm-up compiles each view for a render target and restores it before yielding', async (t) => {
+  const { warmShaders } = await import('../../src/app/warmup.js');
+  t.mock.method(console, 'warn', () => {});
+  const calls = [];
+  let release;
+  const done = new Promise((resolve) => { release = resolve; });
+  const renderer = {
+    target: null,
+    getRenderTarget() { return this.target; },
+    setRenderTarget(target) { this.target = target; },
+    compileAsync(scene, camera) {
+      calls.push({ camera, target: this.target });
+      return done;
+    },
+  };
+  const scene = new Scene();
+  const main = new PerspectiveCamera();
+  const lamps = new Scene();
+  const lampCamera = new PerspectiveCamera();
+  const scenes = [];
+  const compile = renderer.compileAsync;
+  renderer.compileAsync = function (s, camera) { scenes.push(s); return compile.call(this, s, camera); };
+  const warming = warmShaders(renderer, scene, [{ camera: main }, { scene: lamps, camera: lampCamera }]);
+  assert.deepEqual(scenes, [scene, lamps]);
+  // Restored synchronously, while the compiles are still running.
+  assert.equal(renderer.target, null);
+  assert.deepEqual(calls.map((c) => c.camera), [main, lampCamera]);
+  assert.ok(calls.every((c) => c.target?.isRenderTarget), 'scene passes compile for a linear render target');
+  release();
+  await warming;
+
+  // A renderer that throws mid-way still gets its state back.
+  renderer.compileAsync = () => { throw new Error('lost context'); };
+  await warmShaders(renderer, scene, [{ camera: main }]);
+  assert.equal(renderer.target, null);
+});
+
+test('the view and the water mirror draw with as many clipping planes, and the view clips nothing', async () => {
+  const { VIEW_CLIP, WaterMirror } = await import('../../src/world/mirror.js');
+  const { Vector3: V3 } = await import('three');
+  const seen = [];
+  const renderer = {
+    clippingPlanes: VIEW_CLIP,
+    shadowMap: { autoUpdate: true },
+    target: null,
+    getDrawingBufferSize: (v) => v.set(64, 32),
+    getRenderTarget() { return this.target; },
+    setRenderTarget(t) { this.target = t; },
+    getClearColor: (c) => c,
+    getClearAlpha: () => 1,
+    setClearColor() {},
+    clear() {},
+    render() { seen.push(this.clippingPlanes.length); },
+  };
+  const mirror = new WaterMirror(renderer);
+  const camera = new PerspectiveCamera();
+  camera.position.set(0, 50, 100);
+  camera.updateMatrixWorld();
+  mirror.update(new Scene(), camera, 2);
+  assert.deepEqual(seen, [VIEW_CLIP.length]);
+  assert.equal(renderer.clippingPlanes, VIEW_CLIP);
+  for (const y of [-1e6, -500, 0, 600, 1e6]) assert.ok(VIEW_CLIP[0].distanceToPoint(new V3(3e5, y, -3e5)) > 0);
+});
+
+test('tiles compiled by older code stop the start-up with a clear notice', () => {
+  assert.doesNotThrow(() => checkTileVersion({ tileVersion: TILE_VERSION }));
+  let caught = null;
+  try { checkTileVersion({ tileVersion: TILE_VERSION - 1 }); } catch (error) { caught = error; }
+  assert.ok(caught, 'an old version throws');
+  assert.equal(caught.problem.length, 2);
+  assert.match(caught.problem[1], /npm run compile，/);
+  try { checkTileVersion({ id: 'custom', tileVersion: 1 }); } catch (error) { caught = error; }
+  assert.match(caught.problem[1], /npm run compile -- --area=custom/);
+  // Manifests written before the field existed hold format 3.
+  if (TILE_VERSION === 3) assert.doesNotThrow(() => checkTileVersion({}));
+  else assert.throws(() => checkTileVersion({}));
+});
+
+test('panning back and forth over a tile edge does not reload the edge row', async (t) => {
+  const keys = Array.from({ length: 20 }, (_, i) => `${i}_0`);
+  const { stream, workers, camera } = await streaming(t, keys);
+  let fetched = 0;
+  replaceGlobal(t, 'fetch', async (url) => {
+    fetched++;
+    const [, tx, tz] = url.match(/t_(\d+)_(\d+)\.tile/);
+    return new Response(encodeTile({ tx: Number(tx), tz: Number(tz) }));
+  });
+  // Load on the main thread, which the test can drive to completion.
+  for (const worker of workers) worker.onerror({ message: 'gone' });
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) { stream.update(); await new Promise((resolve) => setImmediate(resolve)); }
+  };
+  camera.position.set(10.5 * 256, 0, 128);
+  await settle();
+  const first = fetched;
+  const loaded = stream.loadedCount;
+  assert.ok(loaded >= 9);
+  // Over the edge into the next tile and back.
+  for (const x of [11.2, 10.5, 11.2, 10.5]) {
+    camera.position.x = x * 256;
+    await settle();
+  }
+  assert.ok(fetched - first <= 1, `reloaded ${fetched - first} tiles`);
+  // Far away, the old tiles do go.
+  camera.position.x = 1.5 * 256;
+  await settle();
+  camera.position.x = 18.5 * 256;
+  await settle();
+  assert.ok(stream.loadedCount <= loaded + 2, `${stream.loadedCount} tiles kept`);
 });

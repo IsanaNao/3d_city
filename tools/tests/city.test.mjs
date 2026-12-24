@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeProjection } from '../../src/shared/geo.js';
-import { approachIsGreen, createSim, prepareGraph, stepSim } from '../../src/sim/traffic.js';
+import { approachIsGreen, carPose, createSim, prepareGraph, stepSim } from '../../src/sim/traffic.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { LAND } from '../../src/shared/kinds.js';
-import { bankQuays, carveWater, collectEmbankments, compileDataset, settleGround } from '../pipeline/compile.mjs';
+import { bankQuays, cameraPresets, carveWater, collectEmbankments, compileDataset, inBundFrame, settleGround } from '../pipeline/compile.mjs';
 import { liftAlong, parseCity } from '../pipeline/osm.mjs';
 import { clipPolygon, finalizeRing, offsetPolyline, polygonArea, resamplePolyline } from '../pipeline/geom.mjs';
 import { buildRoadGraph } from '../pipeline/graph.mjs';
@@ -117,6 +117,89 @@ test('a one-way road has a single direction and a signal holds eastbound traffic
   assert.ok(sim.cars[0].edge !== edge || sim.cars[0].dist > 90);
 });
 
+test('at a red light cars stop on the line or clear the junction, and never move backwards', () => {
+  const graph = buildRoadGraph([
+    { points: [[0, 0], [100, 0]], y: [4, 4], width: 12, speed: 10, cls: 1, oneway: true, drive: true, bridge: false },
+    { points: [[100, 0], [100, -40]], y: [4, 4], width: 12, speed: 10, cls: 1, oneway: false, drive: true, bridge: false },
+  ], [{ x: 100, z: 0 }]);
+  const simGraph = prepareGraph({ nodes: graph.nodes, edges: graph.edges });
+  const edge = simGraph.edges.findIndex((item) => item.length > 50 && Math.hypot(item.path.pts[0].x, item.path.pts[0].z) < 5);
+  const length = simGraph.edges[edge].length;
+  const line = length - 6.5;
+  // Start positions from far back to just short of the node, at several speeds.
+  for (const dist of [40, 70, 80, line - 6, line - 3, line - 1, line + 1, line + 4]) {
+    for (const speed of [0, 4, 8, 11]) {
+      const sim = createSim(simGraph, { count: 1, seed: 2 });
+      const car = sim.cars[0];
+      Object.assign(car, { edge, dist, speed, stopping: false });
+      sim.time = 0.2; // red for east-west traffic until 7 s
+      let last = dist;
+      let stopped = false;
+      for (let i = 0; i < 60 && sim.time < 6.9; i++) {
+        stepSim(sim, 1 / 30);
+        if (car.edge !== edge) break;
+        assert.ok(car.dist >= last - 1e-9, `moved back from ${last} to ${car.dist} (start ${dist}, ${speed} m/s)`);
+        if (car.stopping) stopped = true;
+        if (stopped) assert.ok(car.dist <= line + 1e-6, `passed the line while stopping (start ${dist}, ${speed} m/s)`);
+        last = car.dist;
+      }
+      // Past the line there is no stopping any more: the car clears the junction.
+      if (dist > line && speed > 0) assert.equal(stopped, false, `start ${dist}`);
+    }
+  }
+});
+
+test('a car at a dead end comes back in at an entry to the area, not mid-street', () => {
+  // A one-way street into the area that ends inside it, and a two-way street elsewhere.
+  const graph = buildRoadGraph([
+    { points: [[0, 0], [100, 0]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: true, drive: true, bridge: false },
+    { points: [[0, 200], [300, 200]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: false, drive: true, bridge: false },
+  ], []);
+  const simGraph = prepareGraph({ nodes: graph.nodes, edges: graph.edges });
+  assert.equal(simGraph.entries.length, 1, 'only the one-way street enters the area');
+  const entry = simGraph.entries[0];
+  const sim = createSim(simGraph, { count: 1, seed: 3 });
+  const car = sim.cars[0];
+  Object.assign(car, { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
+  stepSim(sim, 0.1);
+  assert.equal(car.edge, entry);
+  assert.ok(car.dist < 1, `re-entered at ${car.dist}`);
+  // A second car arriving while the first is still at the entry falls back to a random spawn.
+  const two = createSim(simGraph, { count: 2, seed: 3 });
+  Object.assign(two.cars[0], { edge: entry, dist: 2, speed: 0 });
+  Object.assign(two.cars[1], { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
+  stepSim(two, 0.1);
+  assert.ok(two.cars[1].edge !== entry || two.cars[1].dist > 12, 'not on top of the waiting car');
+  // Two cars reaching the dead end in the same step do not both come in at the entry.
+  const pair = createSim(simGraph, { count: 2, seed: 3 });
+  for (const car of pair.cars) Object.assign(car, { edge: entry, dist: simGraph.edges[entry].length - 0.5, speed: 10 });
+  stepSim(pair, 0.1);
+  assert.ok(pair.cars.filter((c) => c.edge === entry && c.dist < 12).length <= 1, 'two cars came in on top of each other');
+});
+
+test('a few metres of street between two others keep the network joined', () => {
+  // Two-way street, then a 3 m one-way connector, then a one-way street.
+  const graph = buildRoadGraph([
+    { points: [[-200, 0], [0, 0]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: false, drive: true, bridge: false },
+    { points: [[0, 0], [3, 0]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: true, drive: true, bridge: false },
+    { points: [[3, 0], [200, 0]], y: [4, 4], width: 10, speed: 10, cls: 2, oneway: true, drive: true, bridge: false },
+  ], []);
+  const simGraph = prepareGraph({ nodes: graph.nodes, edges: graph.edges });
+  // The connector used to be dropped, which made the last street an entry in
+  // the middle of the city and the first one's end a dead end.
+  assert.ok(simGraph.edges.some((e) => e.length < 4));
+  assert.deepEqual(simGraph.entries, []);
+  // A car drives from the first street over the connector onto the last.
+  const sim = createSim(simGraph, { count: 1, seed: 1 });
+  const first = simGraph.edges.findIndex((e) => e.oneway !== true && simGraph.nodes[e.a].x < -100);
+  const last = simGraph.edges.findIndex((e) => simGraph.nodes[e.a].x > 1 && simGraph.nodes[e.a].x < 5);
+  Object.assign(sim.cars[0], { edge: first, dist: simGraph.edges[first].length - 1, speed: 10 });
+  const seen = new Set();
+  for (let i = 0; i < 30; i++) { stepSim(sim, 0.05); seen.add(sim.cars[0].edge); }
+  assert.ok(seen.has(last), `edges seen: ${[...seen]}`);
+  assert.ok(Number.isFinite(carPose(sim, sim.cars[0]).x));
+});
+
 test('followers do not pass the car ahead', () => {
   const prepared = prepareGraph({
     nodes: [
@@ -187,10 +270,59 @@ test('a tiny city compiles into decodable chunks', () => {
   assert.equal(city.rails.lines.length, 1);
   assert.equal(city.rails.lines[0].tunnel, true);
   assert.ok(city.manifest.waterLevel != null);
+  assert.equal(typeof city.manifest.tileVersion, 'number');
   assert.ok(Array.isArray(city.manifest.bridges));
   const tile = city.tiles.values().next().value;
   const bytes = encodeTileSafe(tile);
   assert.ok(bytes.length > 32);
+});
+
+test('odd OSM input compiles to finite geometry instead of throwing', () => {
+  const origin = [121.5, 31.24];
+  const proj = makeProjection(origin[0], origin[1]);
+  const ll = (p) => {
+    if (!p) return p;
+    const [lon, lat] = proj.unproject(p[0], p[1]);
+    return { lon, lat };
+  };
+  let id = 1;
+  const way = (tags, coords) => ({ type: 'way', id: id++, tags, geometry: coords && coords.map(ll) });
+  const square = (x0, z0, x1, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1], [x0, z0]];
+  const elements = [
+    way({ highway: 'primary' }, [[-150, 30], [150, 30]]),
+    way({ building: 'yes', height: '20' }, square(-60, -20, -30, 10)),
+    // Overpass gives null for a node it could not place; a hole in the ring
+    // used to throw and stop the whole compile.
+    way({ building: 'yes', height: '20' }, [[0, 40], null, [30, 70], [0, 70], [0, 40]]),
+    way({ highway: 'secondary' }, [[-100, -60], null, [100, -60]]),
+    { type: 'way', id: id++, tags: { building: 'yes' } },
+    way({ building: 'yes' }, []),
+    way({ building: 'yes' }, [[0, 0], [10, 0]]),
+    way({ building: 'yes' }, [[0, 0], [0, 0], [0, 0], [0, 0]]),
+    way({ building: 'yes' }, [[-90, -90], [-70, -70], [-90, -70], [-70, -90], [-90, -90]]),
+    ...['5;7', '10 m', '-3', 'NaN', '1e9', '', 'abc', '30 ft', 'Infinity'].map((h, i) => way({ building: 'yes', height: h }, square(-150 + i * 30, 100, -130 + i * 30, 120))),
+    ...['-2', '0', '3.5', 'x', '1e6'].map((l, i) => way({ building: 'yes', 'building:levels': l }, square(-150 + i * 30, 140, -130 + i * 30, 160))),
+    way({ building: 'yes', height: '10', min_height: '30' }, square(60, 100, 90, 130)),
+    way({ highway: 'primary', lanes: '99', layer: 'x', bridge: 'yes' }, [[-150, -100], [150, -100]]),
+    way({ highway: 'primary' }, [[-150, -110]]),
+    way({ railway: 'subway', ref: '2' }, [[0, 0], [0, 0]]),
+    { type: 'node', id: id++, lat: Number.NaN, lon: 121.5, tags: { highway: 'traffic_signals' } },
+    { type: 'node', id: id++, tags: { highway: 'traffic_signals' } },
+    { type: 'relation', id: id++, tags: { type: 'multipolygon', building: 'yes' }, members: [{ type: 'way', role: 'outer' }, { type: 'way', role: 'outer', geometry: [] }] },
+  ];
+  const grid = { originX: -400, originZ: -400, step: 40, cols: 20, rows: 20, heights: new Float32Array(400).fill(5) };
+  const area = { id: 'odd', name: '测试', description: '', bbox: { south: 31.235, west: 121.494, north: 31.245, east: 121.506 }, origin, terrainStep: 40 };
+  const city = compileDataset({ area, elements, grid, demSource: 'flat test' });
+  assert.ok(city.manifest.counts.buildings >= 15);
+  let numbers = 0;
+  const finite = (value, where) => {
+    if (typeof value === 'number') { numbers++; assert.ok(Number.isFinite(value), where); return; }
+    if (ArrayBuffer.isView(value)) { for (const v of value) { numbers++; assert.ok(Number.isFinite(v), where); } return; }
+    if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) finite(v, `${where}.${k}`);
+  };
+  for (const tile of city.tiles.values()) finite(decodeTile(encodeTileSafe(tile)), 'tile');
+  finite(city.roads, 'roads');
+  assert.ok(numbers > 1000);
 });
 
 test('building spikes in the elevation grid settle back to street level', () => {
@@ -274,6 +406,14 @@ test('the Bund and Lujiazui shores keep a hard embankment where a park meets the
   const kept = collectEmbankments([water, park]);
   assert.ok(kept.some((line) => line.id === 'bund' && line.width >= 40));
   assert.ok(kept.some((line) => line.id === 'lujiazui'));
+  // The same water in an area centred elsewhere is no Bund.
+  assert.deepEqual(collectEmbankments([water], { bundFrame: false }), []);
+  assert.ok(inBundFrame([121.4978, 31.239]));
+  assert.ok(!inBundFrame([121.47, 31.23]));
+  // Its whole outline is then a paved bank, with no frontage gaps.
+  const elsewhere = [{ ...water, rings: [water.rings[0].map((p) => [...p])] }];
+  const inFrame = [{ ...water, rings: [water.rings[0].map((p) => [...p])] }];
+  assert.ok(bankQuays(elsewhere, { bundFrame: false }) > bankQuays(inFrame));
 });
 
 test('a wide channel grows a paved bank on the land side', () => {
@@ -314,4 +454,15 @@ test('worker pose buffers match the simulation and segments cover every edge', a
     assert.ok(Number.isFinite(people[0]));
   }
   assert.equal(roadSegmentBuffer(roads).length, 2 * 2 * 4);
+});
+
+test('close views are named after the Bund and Lujiazui only when the area holds them', () => {
+  const bounds = { minX: -500, maxX: 500, minZ: -500, maxZ: 500 };
+  const tower = [{ topY: 200, baseY: 0, centroid: [10, 20] }];
+  const names = (bbox) => cameraPresets(tower, bounds, bbox).map((p) => `${p.id}:${p.name}`);
+  assert.deepEqual(names({ south: 31.1985, west: 121.4685, north: 31.2665, east: 121.5565 }), ['overview:俯瞰', 'bund:外滩', 'lujiazui:陆家嘴']);
+  // People's Square: neither.
+  assert.deepEqual(names({ south: 31.225, west: 121.465, north: 31.240, east: 121.482 }), ['overview:俯瞰', 'west:西侧近景', 'southeast:东南近景']);
+  // Pudong only.
+  assert.deepEqual(names({ south: 31.225, west: 121.495, north: 31.245, east: 121.515 }).slice(1), ['west:西侧近景', 'lujiazui:陆家嘴']);
 });

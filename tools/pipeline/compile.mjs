@@ -6,8 +6,8 @@ import { findLandmarks, hiddenByLandmark } from '../../src/shared/landmarks.js';
 import { collectBridges } from './bridges.mjs';
 import { mulberry32 } from '../../src/shared/rng.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
-import { encodeTile } from '../../src/shared/tileformat.js';
-import { resolveArea } from './config.mjs';
+import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
+import { AREAS, rawRecord, resolveArea, sameBbox } from './config.mjs';
 import { buildRoadGraph } from './graph.mjs';
 import {
   centroid, clipPolygon, clipPolyline, ensureWinding, finalizeRing, offsetSides,
@@ -343,7 +343,16 @@ function trimEmbankments(lines, rect) {
 // Vertical flood wall and a raised walk along the Bund and the Lujiazui shore.
 // Riverside greens (滨江公园, 陆家嘴绿地) are tagged as parks down to the water,
 // but the real edge there is still the flood wall. The lawn stays behind the walk.
-export function collectEmbankments(land) {
+// The frontage windows are in the Bund area's coordinates. An area with
+// another origin has no Bund wall: there they turned whatever water edge
+// fell inside the windows into the Bund's flood wall.
+export function inBundFrame(origin) {
+  const bund = AREAS.bund.origin;
+  return !!origin && Math.abs(origin[0] - bund[0]) < 1e-7 && Math.abs(origin[1] - bund[1]) < 1e-7;
+}
+
+export function collectEmbankments(land, { bundFrame = true } = {}) {
+  if (!bundFrame) return [];
   const segments = [];
   const waters = land.filter((f) => f.kind === LAND.WATER && f.rings?.[0] && polygonArea(f.rings[0]) > 80000);
   for (const water of waters) {
@@ -377,7 +386,7 @@ export function collectEmbankments(land) {
 
 // A paved strip along the outside of a wide channel, so the bank meets the
 // water. The Bund and Lujiazui frontages are walls instead, built separately.
-export function bankQuays(land) {
+export function bankQuays(land, { bundFrame = true } = {}) {
   const waters = land.filter((f) => f.kind === LAND.WATER && f.rings?.[0] && polygonArea(f.rings[0]) > 80000);
   const quays = [];
   for (const water of waters) {
@@ -402,8 +411,8 @@ export function bankQuays(land) {
         let oz = (p1[0] - p0[0]) / slen;
         if (pointInPoly(mx + ox * 5, mz + oz * 5, ring)) { ox = -ox; oz = -oz; }
         if (pointInPoly(mx + ox * 5, mz + oz * 5, ring)) continue;
-        if (frontageKind(mx, mz, ox)) continue;
-        const bund = ox < -0.35 && mz > -1200 && mz < 1100;
+        if (bundFrame && frontageKind(mx, mz, ox)) continue;
+        const bund = bundFrame && ox < -0.35 && mz > -1200 && mz < 1100;
         const depth = bund ? 48 : 16;
         const near = 1.2;
         const q0 = [p0[0] + ox * near, p0[1] + oz * near];
@@ -876,61 +885,100 @@ export function settleGround(grid, rings) {
   const q25 = finite[Math.floor((finite.length - 1) * 0.25)];
   const low = q25 - 8;
   const high = q25 + 8;
-  const boxed = rings
-    .filter((ring) => ring && ring.length >= 3)
-    .map((ring) => ({ ring, box: ringBBox(ring) }));
-  const known = new Uint8Array(heights.length);
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const i = r * cols + c;
-      const h = heights[i];
-      if (!Number.isFinite(h) || h < low || h > high) continue;
-      const x = originX + c * step;
+  // Footprints are marked from each building's bounding box, not by testing
+  // every building at every grid point: the cost follows the area the
+  // buildings cover instead of grid points times buildings, which ran to
+  // minutes on a whole district. The test per point is the same.
+  const onBuilding = new Uint8Array(heights.length);
+  for (const ring of rings) {
+    if (!ring || ring.length < 3) continue;
+    const box = ringBBox(ring);
+    const c0 = Math.max(0, Math.floor((box.minX - originX) / step) - 1);
+    const c1 = Math.min(cols - 1, Math.ceil((box.maxX - originX) / step) + 1);
+    const r0 = Math.max(0, Math.floor((box.minZ - originZ) / step) - 1);
+    const r1 = Math.min(rows - 1, Math.ceil((box.maxZ - originZ) / step) + 1);
+    for (let r = r0; r <= r1; r++) {
       const z = originZ + r * step;
-      const onBuilding = boxed.some(({ ring, box }) => x >= box.minX && x <= box.maxX
-        && z >= box.minZ && z <= box.maxZ && pointInPoly(x, z, ring));
-      if (!onBuilding) known[i] = 1;
-    }
-  }
-  let trustCount = 0;
-  for (let i = 0; i < known.length; i++) trustCount += known[i];
-  if (trustCount < heights.length * 0.12) return { ...grid, heights };
-
-  const out = Float32Array.from(heights);
-  const limit = Math.max(cols, rows);
-  for (let pass = 0; pass < limit; pass++) {
-    let filled = 0;
-    const next = out.slice();
-    const nextKnown = known.slice();
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
+      if (z < box.minZ || z > box.maxZ) continue;
+      for (let c = c0; c <= c1; c++) {
         const i = r * cols + c;
-        if (known[i]) continue;
-        let sum = 0;
-        let count = 0;
-        for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const cc = c + dc;
-          const rr = r + dr;
-          if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) continue;
-          const j = rr * cols + cc;
-          if (!known[j]) continue;
-          sum += out[j];
-          count += 1;
-        }
-        if (!count) continue;
-        next[i] = sum / count;
-        nextKnown[i] = 1;
-        filled += 1;
+        if (onBuilding[i]) continue;
+        const x = originX + c * step;
+        if (x >= box.minX && x <= box.maxX && pointInPoly(x, z, ring)) onBuilding[i] = 1;
       }
     }
-    out.set(next);
-    known.set(nextKnown);
-    if (!filled) break;
+  }
+  const known = new Uint8Array(heights.length);
+  let trustCount = 0;
+  for (let i = 0; i < heights.length; i++) {
+    const h = heights[i];
+    if (!Number.isFinite(h) || h < low || h > high || onBuilding[i]) continue;
+    known[i] = 1;
+    trustCount += 1;
+  }
+  if (trustCount < heights.length * 0.12) return { ...grid, heights };
+
+  // Untrusted cells take the mean of their trusted neighbours, one ring of
+  // cells per pass, so each pass reads only what earlier passes settled.
+  // Only the cells next to settled ground are visited.
+  const out = Float32Array.from(heights);
+  const NEIGHBOURS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const queued = new Uint8Array(heights.length);
+  let frontier = [];
+  const enqueueAround = (i, list) => {
+    const c = i % cols;
+    const r = (i - c) / cols;
+    for (const [dc, dr] of NEIGHBOURS) {
+      const cc = c + dc;
+      const rr = r + dr;
+      if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) continue;
+      const j = rr * cols + cc;
+      if (known[j] || queued[j]) continue;
+      queued[j] = 1;
+      list.push(j);
+    }
+  };
+  for (let i = 0; i < known.length; i++) if (known[i]) enqueueAround(i, frontier);
+  const values = [];
+  // As many passes as before: a far corner may stay as it was.
+  for (let pass = Math.max(cols, rows); pass > 0 && frontier.length; pass--) {
+    values.length = 0;
+    for (const i of frontier) {
+      const c = i % cols;
+      const r = (i - c) / cols;
+      let sum = 0;
+      let count = 0;
+      for (const [dc, dr] of NEIGHBOURS) {
+        const cc = c + dc;
+        const rr = r + dr;
+        if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) continue;
+        const j = rr * cols + cc;
+        if (!known[j]) continue;
+        sum += out[j];
+        count += 1;
+      }
+      values.push(sum / count);
+    }
+    // Commit the whole ring at once, then queue the next one.
+    for (let k = 0; k < frontier.length; k++) {
+      out[frontier[k]] = values[k];
+      known[frontier[k]] = 1;
+    }
+    const next = [];
+    for (const i of frontier) enqueueAround(i, next);
+    frontier = next;
   }
   return { ...grid, heights: out };
 }
 
-function cameraPresets(buildings, bounds) {
+const BUND = [121.4905, 31.2400];
+const LUJIAZUI = [121.5015, 31.2370];
+const holds = (bbox, [lon, lat]) => !!bbox && lon > bbox.west && lon < bbox.east && lat > bbox.south && lat < bbox.north;
+
+// The two close views frame the tallest building from the west and from
+// the south-east. They are named after the Bund and Lujiazui only when the
+// area holds them; a box elsewhere in the city got buttons with those names.
+export function cameraPresets(buildings, bounds, bbox = null) {
   let focus = null;
   for (const building of buildings) {
     const h = building.topY - building.baseY;
@@ -952,14 +1000,12 @@ function cameraPresets(buildings, bounds) {
       target: [focus.x, Math.min(70, focus.h * 0.1), focus.z - span * 0.04],
     },
     {
-      id: 'bund',
-      name: '外滩',
+      ...(holds(bbox, BUND) ? { id: 'bund', name: '外滩' } : { id: 'west', name: '西侧近景' }),
       position: [focus.x - 460, 130, focus.z + 150],
       target: [focus.x, Math.min(120, focus.h * 0.18), focus.z],
     },
     {
-      id: 'lujiazui',
-      name: '陆家嘴',
+      ...(holds(bbox, LUJIAZUI) ? { id: 'lujiazui', name: '陆家嘴' } : { id: 'southeast', name: '东南近景' }),
       position: [focus.x + 220, 165, focus.z + 260],
       target: [focus.x, Math.min(150, focus.h * 0.22), focus.z],
     },
@@ -1003,8 +1049,9 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     return y;
   };
   const parsed = parseCity(elements, proj, sampleHeight);
-  bankQuays(parsed.land);
-  const embankments = trimEmbankments(collectEmbankments(parsed.land), areaRect);
+  const bundFrame = inBundFrame(area.origin);
+  bankQuays(parsed.land, { bundFrame });
+  const embankments = trimEmbankments(collectEmbankments(parsed.land, { bundFrame }), areaRect);
   markBundRow(parsed.buildings);
   const tagged = parsed.buildings.filter((b) => b.realColour).length;
   const roofs = parsed.buildings.filter((b) => b.roofColor != null).length;
@@ -1166,11 +1213,12 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     });
   }
 
-  const presets = cameraPresets(parsed.buildings, bounds);
+  const presets = cameraPresets(parsed.buildings, bounds, area.bbox);
   const manifest = {
     id: area.id,
     name: area.name,
     description: area.description || '',
+    tileVersion: TILE_VERSION,
     tileSize: TILE,
     origin: { lon: area.origin[0], lat: area.origin[1] },
     bbox: area.bbox,
@@ -1413,13 +1461,21 @@ export function writeCity(result, area) {
   fs.writeFileSync(indexPath, JSON.stringify(index, null, 2));
 }
 
-async function main() {
-  const area = resolveArea();
+export async function compileArea(area) {
   const osmPath = path.join(area.rawDir, 'osm.json');
   const demPath = path.join(area.rawDir, 'dem.bin');
   const metaPath = path.join(area.rawDir, 'dem.json');
   if (!fs.existsSync(osmPath) || !fs.existsSync(demPath)) {
-    throw new Error(`missing raw data in ${area.rawDir}. Run npm run fetch -- --area=${area.id} first.`);
+    throw new Error(`missing raw data in ${area.rawDir}. Run npm run pipeline with the same --area or --bbox first.`);
+  }
+  // Raw data for another box would be clipped to this one and leave holes.
+  const record = rawRecord(area.rawDir);
+  if (record?.pending) {
+    throw new Error(`the download in ${area.rawDir} did not finish. Run npm run pipeline with the same --area or --bbox again.`);
+  }
+  const stored = record?.bbox;
+  if (stored && !sameBbox(stored, area.bbox)) {
+    throw new Error(`the raw data in ${area.rawDir} was downloaded for another box. Run npm run pipeline with the same --area or --bbox to fetch it again.`);
   }
   console.log(`compile ${area.id}`);
   const osm = JSON.parse(fs.readFileSync(osmPath, 'utf8'));
@@ -1435,7 +1491,7 @@ async function main() {
 }
 
 if (process.argv[1]?.endsWith('compile.mjs')) {
-  main().catch((error) => {
+  compileArea(resolveArea(process.argv.slice(2), { preferRaw: true })).catch((error) => {
     console.error(error);
     process.exit(1);
   });

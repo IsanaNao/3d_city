@@ -177,14 +177,20 @@ export const columnMat = new THREE.MeshStandardMaterial({
   color: 0xe8e5de, metalness: 0.04, roughness: 0.72,
   emissive: new THREE.Color(0x000000), emissiveIntensity: 0,
 });
+// Columns and legs differ only in ring count and paint; as uniforms they
+// share one program.
 function pearlMemberShader(shader, rings, metal) {
   bindPearlShow(shader);
+  shader.uniforms.uRings = { value: rings };
+  shader.uniforms.uMetal = { value: metal };
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', '#include <common>\nvarying vec2 vColUv;')
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvColUv = uv;');
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
       ${PEARL_SHOW}
+      uniform float uRings;
+      uniform vec3 uMetal;
       varying vec2 vColUv;`)
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       float along = vColUv.x;
@@ -192,9 +198,9 @@ function pearlMemberShader(shader, rings, metal) {
       // Day: matte concrete with faint pour joints. Night: the members go dark
       // and three LED lines run up each one in the show colour, with a ring
       // at each joint, as on the real tower.
-      float ring = 1.0 - smoothstep(0.012, 0.035, abs(fract(along * ${rings}.0) - 0.5));
+      float ring = 1.0 - smoothstep(0.012, 0.035, abs(fract(along * uRings) - 0.5));
       float strip = 1.0 - smoothstep(0.01, 0.028, abs(fract(around * 3.0) - 0.5));
-      vec3 metal = ${metal};
+      vec3 metal = uMetal;
       diffuseColor.rgb = metal * (1.0 - 0.1 * ring) * mix(1.0, 0.3, uNight);
       vec3 showN = showNorm(showColor(along, around), 0.5);
       totalEmissiveRadiance += showN * strip * uNight * 0.9;
@@ -202,14 +208,14 @@ function pearlMemberShader(shader, rings, metal) {
       totalEmissiveRadiance += vec3(0.85, 0.88, 0.95) * uNight * 0.04;
     `);
 }
-columnMat.onBeforeCompile = (shader) => pearlMemberShader(shader, 4, 'vec3(0.96, 0.97, 0.98)');
-columnMat.customProgramCacheKey = () => 'lm-pearl-column-16';
+columnMat.onBeforeCompile = (shader) => pearlMemberShader(shader, 4, new THREE.Color(0.96, 0.97, 0.98));
+columnMat.customProgramCacheKey = () => 'lm-pearl-member-17';
 export const legMat = new THREE.MeshStandardMaterial({
   color: 0xe2dfd8, metalness: 0.04, roughness: 0.74,
   emissive: new THREE.Color(0x000000), emissiveIntensity: 0,
 });
-legMat.onBeforeCompile = (shader) => pearlMemberShader(shader, 3, 'vec3(0.90, 0.91, 0.92)');
-legMat.customProgramCacheKey = () => 'lm-pearl-leg-10';
+legMat.onBeforeCompile = (shader) => pearlMemberShader(shader, 3, new THREE.Color(0.90, 0.91, 0.92));
+legMat.customProgramCacheKey = () => 'lm-pearl-member-17';
 function paneledSphere(group, radius, centerY, latN, lonN, mat, part, paintLat, paintLon) {
   const geo = new THREE.SphereGeometry(radius, lonN * 2, latN * 2);
   geo.translate(0, centerY, 0);

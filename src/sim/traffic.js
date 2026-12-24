@@ -24,16 +24,23 @@ export function prepareGraph(data) {
     const n = path.pts.length;
     const head1 = n > 1 ? headingOf(path.pts[n - 1].x - path.pts[n - 2].x, path.pts[n - 1].z - path.pts[n - 2].z) : head0;
     return { ...edge, path, head0, head1, length: path.length };
-  }).filter((edge) => edge.length > 4);
+  }).filter((edge) => edge.length > 0.5);
   const out = Array.from({ length: (data.nodes || []).length }, () => []);
   edges.forEach((edge, index) => {
     if (out[edge.a]) out[edge.a].push(index);
   });
+  // Where traffic enters the area: edges whose start no edge leads to, such
+  // as one-way streets cut by the area's edge. Counted over every edge, the
+  // short ones dropped above included, so a street fed only by a short
+  // connector is not taken for an entry in the middle of the city.
+  const incoming = new Uint32Array((data.nodes || []).length);
+  for (const edge of data.edges || []) if (edge.b < incoming.length) incoming[edge.b]++;
+  const entries = edges.map((edge, index) => (incoming[edge.a] ? -1 : index)).filter((i) => i >= 0);
   const walks = (data.walks || []).map((edge) => {
     const path = pathFromFlat(edge.points);
     return { ...edge, path, length: path.length };
   }).filter((edge) => edge.length > 12);
-  return { nodes: data.nodes || [], edges, out, walks };
+  return { nodes: data.nodes || [], edges, out, walks, entries };
 }
 
 function weightedPick(items, rng) {
@@ -96,6 +103,25 @@ function spawn(sim, rng) {
   };
 }
 
+// A car that reaches a dead end leaves the area and comes back in at one
+// of its entries, behind any car still near the start, rather than
+// appearing in the middle of a street, possibly in full view.
+function reenter(sim, rng) {
+  const entries = sim.graph.entries || [];
+  for (let attempt = 0; attempt < 4 && entries.length; attempt++) {
+    const index = entries[Math.floor(rng() * entries.length)];
+    const edge = sim.graph.edges[index];
+    const first = sim.buckets?.get(index)?.[0];
+    if (first && first.dist < 12) continue;
+    // Claimed for the rest of this step, so a second car reaching a dead
+    // end in the same step does not come in on top of this one.
+    if (sim.claimed?.has(index)) continue;
+    sim.claimed?.add(index);
+    return { edge: index, dist: 0, speed: edge.speed * 0.6, rate: 0.78 + rng() * 0.35, stopping: false };
+  }
+  return { ...spawn(sim, rng), stopping: false };
+}
+
 export function createSim(graph, { count = 80, seed = 1 } = {}) {
   const rng = mulberry32(seed);
   const cars = [];
@@ -104,11 +130,16 @@ export function createSim(graph, { count = 80, seed = 1 } = {}) {
   return { graph, cars, rng, time: 0 };
 }
 
+const STOP_BACK = 6.5; // stop line, metres before the junction node
+const SOFT_BRAKE = 5; // m/s², the braking curve a car follows to a red light
+const HARD_BRAKE = 10; // m/s², the most a driver will brake for an amber
+
 export function stepSim(sim, dt) {
   sim.time += dt;
   // Each car only needs the car just ahead on its edge. Sorting per edge once
   // and linking neighbours keeps the step linear in the number of cars.
   const buckets = sim.buckets || (sim.buckets = new Map());
+  (sim.claimed || (sim.claimed = new Set())).clear();
   for (const list of buckets.values()) list.length = 0;
   for (const car of sim.cars) {
     let list = buckets.get(car.edge);
@@ -125,10 +156,21 @@ export function stepSim(sim, dt) {
     let want = edge.speed * car.rate;
     const node = sim.graph.nodes[edge.b];
     const remain = edge.length - car.dist;
-    if (node?.signal && !approachIsGreen(edge.head1, sim.time) && remain < 24 && remain > 2) {
-      const stopAt = edge.length - 6.5;
-      if (car.dist >= stopAt) want = 0;
-      else want = Math.min(want, (stopAt - car.dist) * 0.55);
+    // On red, a car that can still stop before the line brakes smoothly to
+    // it; one too close or too fast to stop clears the junction, as on amber.
+    // Cars used to brake past the line and then be pulled back to it, a
+    // visible jump of up to 4.5 m backwards.
+    const toLine = edge.length - STOP_BACK - car.dist;
+    // A car that has begun stopping stays stopped until green, also once it
+    // stands on the line itself.
+    if (node?.signal && remain < 24 && !approachIsGreen(edge.head1, sim.time)) {
+      const speed = car.speed ?? 0;
+      if (car.stopping || (toLine > 0 && speed * speed <= 2 * HARD_BRAKE * toLine)) {
+        car.stopping = true;
+        want = Math.min(want, Math.sqrt(2 * SOFT_BRAKE * Math.max(0, toLine)));
+      }
+    } else {
+      car.stopping = false;
     }
     if (car.ahead) {
       const gap = car.ahead.dist - car.dist;
@@ -139,30 +181,31 @@ export function stepSim(sim, dt) {
   for (const car of sim.cars) {
     const edge = sim.graph.edges[car.edge];
     if (!edge) {
-      Object.assign(car, spawn(sim, sim.rng));
+      Object.assign(car, spawn(sim, sim.rng), { stopping: false });
       continue;
     }
     const want = car.want ?? 0;
     const accel = want >= car.speed ? 7 : 14;
     if (car.speed < want) car.speed = Math.min(want, car.speed + accel * dt);
     else car.speed = Math.max(want, car.speed - accel * dt);
-    if (want === 0 && car.speed < 0.35) {
-      car.speed = 0;
-      const node = sim.graph.nodes[edge.b];
-      const remain = edge.length - car.dist;
-      if (node?.signal && !approachIsGreen(edge.head1, sim.time) && remain < 24 && remain > 2) {
-        car.dist = Math.min(car.dist, edge.length - 6.5);
-      }
+    if (want < 0.05 && car.speed < 0.35) car.speed = 0;
+    // A stopping car ends on the line, not a step beyond it.
+    let step = car.speed * dt;
+    const stopAt = edge.length - STOP_BACK;
+    if (car.stopping && car.dist + step > stopAt) {
+      step = Math.max(0, stopAt - car.dist);
+      car.speed = Math.min(car.speed, step / dt);
     }
-    car.dist += car.speed * dt;
+    car.dist += step;
     if (car.dist >= edge.length) {
       const next = pickNext(sim, edge);
       if (next == null) {
-        Object.assign(car, spawn(sim, sim.rng));
+        Object.assign(car, reenter(sim, sim.rng));
         continue;
       }
       car.dist = Math.max(0, car.dist - edge.length);
       car.edge = next;
+      car.stopping = false;
       const nextEdge = sim.graph.edges[next];
       if (car.dist > nextEdge.length) car.dist = 0;
     }

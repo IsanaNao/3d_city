@@ -1,17 +1,24 @@
 import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { sunVector, duskHaze } from './shared/sun.js';
+import { duskHaze, shanghaiClock, sunVector } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
-import { boatPose, createBoats, stepBoats } from './sim/crowd.js';
+import { BUND_CROWD, CENTRED_CROWD, boatPose, createBoats, inBundFrame, stepBoats } from './sim/crowd.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
 import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/materials.js';
 import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
-import { LampLight } from './world/lamplight.js';
-import { DETAIL_LAYER, WaterMirror, WATER_LAYER } from './world/mirror.js';
+import { LampLight, lampWarmScene } from './world/lamplight.js';
+import {
+  DETAIL_LAYER, VIEW_CLIP, WaterMirror, WATER_LAYER,
+} from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
+import { showProblem } from './app/problem.js';
+import { pick } from './app/pick.js';
+import { createLayout } from './app/layout.js';
+import { createQualityGovernor } from './app/quality.js';
+import { warmShaders } from './app/warmup.js';
 import { createStreets } from './app/streets.js';
 import { syncBridgeNight } from './world/bridges.js';
 import { syncEmbankmentNight } from './world/embankment.js';
@@ -30,13 +37,15 @@ const statsEl = document.querySelector('#stats');
 const subtitle = document.querySelector('#subtitle');
 const credit = document.querySelector('#credit');
 const gate = document.querySelector('#gate');
+createLayout();
 const inspect = document.querySelector('#inspect');
 const trafficBox = document.querySelector('#traffic');
 const trainsBox = document.querySelector('#trains');
 
 installSkyLight();
 const renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, powerPreference: 'high-performance' });
-const idleDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+let fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+let idleDpr = fullDpr;
 renderer.setPixelRatio(idleDpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -70,6 +79,8 @@ if (params.get('photo') !== '0') {
 const env = new Environment(scene, renderer);
 const post = createPost(renderer, scene, camera, { ao: params.get('ao') !== '0' });
 const lampLight = new LampLight(renderer);
+// Same plane count as the mirror's, so both draw with the same programs.
+renderer.clippingPlanes = VIEW_CLIP;
 const mirror = new WaterMirror(renderer);
 mirror.enabled = params.get('mirror') !== '0';
 let motionHold = 0;
@@ -80,8 +91,16 @@ let shadowWait = 0;
 let statsTimer = 0;
 let frame = 0;
 controls.addEventListener('start', () => { motionHold = 0.45; });
+// ?adaptive=0 keeps full quality whatever the frame rate.
+const quality = params.get('adaptive') === '0' ? null : createQualityGovernor({
+  onChange(settings) {
+    idleDpr = Math.max(0.75, fullDpr * settings.scale);
+    post.setQuality(settings);
+    applyResolution();
+  },
+});
 function applyResolution() {
-  renderer.setPixelRatio(motionOn ? 1 : idleDpr);
+  renderer.setPixelRatio(motionOn ? Math.min(1, idleDpr) : idleDpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   post.setSize(window.innerWidth, window.innerHeight);
   post.setInteractive(motionOn);
@@ -107,9 +126,14 @@ const hazeFog = new THREE.Color(0.86, 0.78, 0.74);
 
 const signAtlas = makeSignAtlas();
 const signsMat = signMaterial(signAtlas);
-let hour = Number(params.get('time') ?? 10.5);
+// ?time=abc used to stop the start-up with NaN everywhere; -3 read as "-3:00".
+const askedHour = Number.parseFloat(params.get('time'));
+let hour = Number.isFinite(askedHour) ? ((askedHour % 24) + 24) % 24 : 10.5;
 if (params.get('night') === '1' && !params.has('time')) hour = 21;
-let dayOfYear = 172;
+// Midsummer unless asked: long days for the slider. "Now" takes today's date
+// in Shanghai, so a winter evening is dark at the right time.
+let dayOfYear = Math.min(366, Math.max(1, Math.round(Number(params.get('day')) || 172)));
+let dateLabel = '';
 let trafficOn = params.get('traffic') !== '0';
 let trainsOn = params.get('trains') !== '0';
 trafficBox.checked = trafficOn;
@@ -117,7 +141,10 @@ trainsBox.checked = trainsOn;
 timeInput.value = String(hour);
 
 const keyboard = createKeyboard({
-  camera, controls, onNight: () => document.querySelector('#night').click(),
+  camera,
+  controls,
+  onNight: () => document.querySelector('#night').click(),
+  onEscape: () => { inspect.hidden = true; },
 });
 const streets = createStreets({
   scene,
@@ -147,14 +174,6 @@ function formatHour(value) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-function shanghaiNow() {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date());
-  const h = Number(parts.find((p) => p.type === 'hour').value);
-  const m = Number(parts.find((p) => p.type === 'minute').value);
-  return h + m / 60;
-}
 
 const _sun = new THREE.Vector3();
 let litHour = NaN;
@@ -180,12 +199,30 @@ function applyTime() {
   streets.setNight(night);
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
   if (trainMesh) trainMesh.windows.material.emissiveIntensity = night * 1.2;
-  clockEl.textContent = formatHour(hour);
+  clockEl.textContent = dateLabel + formatHour(hour);
+  // Screen readers would read the slider as "10.5".
+  timeInput.setAttribute('aria-valuetext', clockEl.textContent);
 }
 
 // Per frame: the time-of-day state when the hour moved, then the shadow
 // frustum and the height fog, which follow the camera. Returns true when the
 // shadow map needs redrawing.
+// Phones drop the WebGL context when the GPU is needed elsewhere, and
+// drivers reset. three.js uploads geometry and textures again on restore,
+// but what was drawn into render targets is gone: the per-frame ones
+// (mirror, lamp map, post) redraw by themselves, the sky reflection map and
+// the shadow map only when something changes, so they are forced here.
+const CONTEXT_LOST = '显卡暂时中断，正在恢复画面…';
+renderer.domElement.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault();
+  statsEl.textContent = CONTEXT_LOST;
+});
+renderer.domElement.addEventListener('webglcontextrestored', () => {
+  env.invalidateSky();
+  env.bakeSky();
+  renderer.shadowMap.needsUpdate = true;
+});
+
 function applySun(force = false) {
   if (force || hour !== litHour) applyTime();
   else env.bakeSky();
@@ -215,20 +252,25 @@ function blockCamera() {
   _lastTarget.copy(controls.target);
 }
 
+function showCard(name, detail) {
+  inspect.hidden = false;
+  // OSM names are free text: set them as text, never as markup.
+  const title = document.createElement('h2');
+  title.textContent = name;
+  const line = document.createElement('p');
+  line.textContent = detail;
+  inspect.replaceChildren(title, line);
+}
+
 function showBuilding(hit) {
   const list = hit.object.userData.buildings;
   const id = hit.object.geometry.getAttribute('aId')?.getX(hit.face.a);
   const info = list?.[id | 0];
   if (!info) { inspect.hidden = true; return; }
-  inspect.hidden = false;
-  // OSM names are free text: set them as text, never as markup.
-  const title = document.createElement('h2');
-  title.textContent = info.name || '未命名建筑';
-  const line = document.createElement('p');
-  line.textContent = `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`;
-  inspect.replaceChildren(title, line);
+  showCard(info.name || '未命名建筑', `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`);
 }
 
+// Manifests from before presets were compiled in: the Bund area.
 function presetsFor(bounds) {
   const cx = (bounds.minX + bounds.maxX) / 2;
   const cz = (bounds.minZ + bounds.maxZ) / 2;
@@ -247,6 +289,8 @@ function flyTo(position, target) {
   _haveView = false;
 }
 
+let indexLoaded = false;
+
 async function boot() {
   let index;
   try {
@@ -254,6 +298,7 @@ async function boot() {
     if (!res.ok) throw new Error('missing index');
     index = await res.json();
     if (!index.areas?.length) throw new Error('empty index');
+    indexLoaded = true;
   } catch {
     gate.hidden = false;
     statsEl.textContent = '尚未编译城市数据';
@@ -262,6 +307,13 @@ async function boot() {
     return;
   }
   const areaId = params.get('area') || index.areas[0].id;
+  if (!index.areas.some((item) => item.id === areaId)) {
+    // A mistyped ?area= used to land on "no city data compiled yet".
+    const known = index.areas.map((item) => `${item.id}（${item.name}）`).join('、');
+    const error = new Error(`unknown area ${areaId}`);
+    error.problem = ['没有这个区域', `地址里的 area=${areaId} 还没有编译过。已有的区域：${known}。把地址里的 area 换成其中一个，或者去掉它。`];
+    throw error;
+  }
   const city = await loadCity(areaId, base);
   subtitle.textContent = city.manifest.name;
   document.title = `${city.manifest.name} · 上海三维`;
@@ -295,7 +347,9 @@ async function boot() {
   for (const h of city.terrain.heights) if (h < lowest) lowest = h;
   beyond.position.y = Math.min(waterLevel, lowest) - 1.5;
 
-  boats = createBoats(waterLevel, city.manifest.riverCenter);
+  boats = createBoats(waterLevel, city.manifest.riverCenter, {
+    overWater: (x, z) => streamer.heightAt(x, z) < waterLevel - 0.2,
+  });
   boatMesh = createBoatFleet(boats.length);
   scene.add(boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake);
   const lines = prepareLines(city.rails);
@@ -326,31 +380,79 @@ async function boot() {
   } = city.terrain;
   streets.start(new URL(`${city.root}roads.json`, location.href).href, {
     originX, originZ, step, cols, rows,
-  });
+  }, inBundFrame(city.manifest.origin) ? BUND_CROWD : CENTRED_CROWD);
   applySun(true);
+  // Compile every material now rather than when it first comes into view.
+  // The mirror draws the same scene with the same programs as the view.
+  warmShaders(renderer, scene, [
+    { camera },
+    { scene: lampWarmScene(), camera: lampLight.camera },
+  ]);
 }
 
 // The frame loop picks up a new hour, so the shadow redraw is not lost.
-timeInput.addEventListener('input', () => { hour = Number(timeInput.value); });
-document.querySelector('#now').addEventListener('click', () => {
-  hour = shanghaiNow();
+timeInput.addEventListener('input', () => { hour = Number(timeInput.value); followClock = false; });
+// 上海此刻 keeps following the clock, so a page left open turns to dusk on
+// time, until the slider or the day/night button sets an hour by hand.
+// ?time=now opens the page as if 上海此刻 had been pressed, for a screen
+// left on a wall.
+let followClock = params.get('time') === 'now';
+let clockCheck = 0;
+function readClock() {
+  const now = shanghaiClock();
+  // A whole minute at a time: the shadows are redrawn when the hour changes.
+  hour = Math.floor(now.hour * 60) / 60;
+  if (now.dayOfYear !== dayOfYear) litHour = NaN;
+  dayOfYear = now.dayOfYear;
+  dateLabel = `${now.month}月${now.day}日 `;
   timeInput.value = String(hour);
+}
+if (followClock) readClock();
+document.querySelector('#now').addEventListener('click', () => {
+  followClock = true;
+  readClock();
+  litHour = NaN;
 });
 document.querySelector('#night').addEventListener('click', () => {
+  followClock = false;
   hour = hour > 16 || hour < 6 ? 10.5 : 21;
   timeInput.value = String(hour);
 });
 trafficBox.addEventListener('change', () => { trafficOn = trafficBox.checked; });
 trainsBox.addEventListener('change', () => { trainsOn = trainsBox.checked; });
 
-window.addEventListener('resize', () => {
+function onResize() {
+  // A collapsed frame (a hidden iframe, a minimised pop-up) has no height:
+  // keep the last view rather than an infinite aspect ratio.
+  if (!window.innerWidth || !window.innerHeight) return;
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  // Browser zoom and moving to another screen change the pixel ratio.
+  fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  idleDpr = Math.max(0.75, fullDpr * (quality?.settings.scale ?? 1));
   applyResolution();
+}
+window.addEventListener('resize', onResize);
+// Dragging the window to a screen with another pixel ratio sends no resize.
+(function watchPixelRatio() {
+  window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+    .addEventListener('change', () => { onResize(); watchPixelRatio(); }, { once: true });
+}());
+// A left click or a one-finger tap picks; a drag, a right-button turn or a
+// gesture with more than one finger down does not.
+const downPointers = new Set();
+renderer.domElement.addEventListener('pointerdown', (event) => {
+  // The first pointer of a new gesture: a lift that never arrived must not
+  // leave a stale pointer behind and block every later tap.
+  if (event.isPrimary) downPointers.clear();
+  downPointers.add(event.pointerId);
+  press = downPointers.size === 1 && event.button === 0 ? [event.clientX, event.clientY, event.pointerId] : null;
 });
-renderer.domElement.addEventListener('pointerdown', (event) => { press = [event.clientX, event.clientY]; });
+const lift = (event) => { downPointers.delete(event.pointerId); };
+renderer.domElement.addEventListener('pointercancel', (event) => { lift(event); press = null; });
 renderer.domElement.addEventListener('pointerup', (event) => {
-  if (!press) return;
+  lift(event);
+  if (!press || press[2] !== event.pointerId) return;
   const dx = event.clientX - press[0];
   const dy = event.clientY - press[1];
   press = null;
@@ -358,8 +460,9 @@ renderer.domElement.addEventListener('pointerup', (event) => {
   pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
   pointer.y = -(event.clientY / window.innerHeight) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObjects(streamer.pickables, false)[0];
-  if (hit) showBuilding(hit);
+  const picked = pick(raycaster, streamer);
+  if (picked?.landmark) showCard(picked.landmark.name, `地标 · 约 ${Math.round(picked.landmark.h)} 米`);
+  else if (picked?.building) showBuilding(picked.building);
   else inspect.hidden = true;
 });
 
@@ -371,14 +474,25 @@ let streamTimer = 0;
 applySun();
 boot().catch((error) => {
   console.error(error);
+  if (Array.isArray(error?.problem)) { showProblem(...error.problem); return; }
+  // Past the index there is data on disk: "nothing compiled yet" would mislead.
+  if (indexLoaded) {
+    showProblem('城市数据加载失败', `${error?.message || error}。确认开发服务器还在运行、数据编译完整，然后刷新页面。`);
+    return;
+  }
   gate.hidden = false;
   statsEl.textContent = error.message;
 });
 
 renderer.setAnimationLoop(() => {
   clock.update();
-  const dt = Math.min(0.05, clock.getDelta());
+  const frameDt = clock.getDelta();
+  const dt = Math.min(0.05, frameDt);
   cityUniforms.uTime.value += dt;
+  if (followClock && (clockCheck += frameDt) > 20) {
+    clockCheck = 0;
+    readClock();
+  }
   const moved = controls.update();
   keyboard.move(dt);
   blockCamera();
@@ -390,6 +504,7 @@ renderer.setAnimationLoop(() => {
     motionOn = interactive;
     applyResolution();
   }
+  if (running && quality) quality.sample(frameDt, !motionOn);
   if (running) {
     streamTimer += dt;
     if (streamTimer > 0.25) {
@@ -406,7 +521,7 @@ renderer.setAnimationLoop(() => {
       const meshes = [boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake];
       for (let i = 0; i < boats.length; i++) {
         const pose = boatPose(boats[i], _pose);
-        const boatScale = 0.78 + (i % 5) * 0.11;
+        const boatScale = (0.78 + (i % 5) * 0.11) * pose.fade;
         // One matrix per boat, shared by its four parts.
         setVehicleMatrix(boatMesh.body, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
         for (let k = 1; k < meshes.length; k++) meshes[k].setMatrixAt(i, boatMesh.dummy.matrix);
@@ -430,7 +545,10 @@ renderer.setAnimationLoop(() => {
     if (statsTimer > 0.5) {
       statsTimer = 0;
       const phase = env.night < 0.35 ? '白天' : env.dark < 0.75 ? '黄昏' : '夜晚';
-      statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}`;
+      const failing = streamer.failingCount ? ` · ${streamer.failingCount} 个街区加载失败，稍后重试` : '';
+      const reduced = quality?.level ? ` · 画质 ${Math.round(quality.settings.scale * 100)}%${quality.settings.ao ? '' : ' 无AO'}` : '';
+      if (renderer.getContext().isContextLost()) statsEl.textContent = CONTEXT_LOST;
+      else statsEl.textContent = `${phase} · 街区 ${streamer.loadedCount} / ${streamer.total} · 车辆 ${streets.count} · 列车 ${trainList.length}${reduced}${failing}`;
     }
   }
   // An unload and a load between frames can leave the count unchanged.

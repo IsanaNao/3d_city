@@ -45,7 +45,11 @@ const STONE_VERT = /* glsl */`#include <begin_vertex>
   vCpos = position;
   vCnorm = normal;
 #endif`;
-function shadeBundStone(mat, key, flood) {
+// All stone materials share one program (uFlood and the colours are
+// per-material uniforms); a key per material compiled the same source three
+// times.
+const BUND_STONE_KEY = 'lm-bund-stone-12';
+function shadeBundStone(mat, flood) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = cityUniforms.uNight;
     shader.uniforms.uPhotoOn = photoUniforms.uPhotoOn;
@@ -123,23 +127,23 @@ function shadeBundStone(mat, key, flood) {
         totalEmissiveRadiance += lamp * texN * uNight * mag;
       `);
   };
-  mat.customProgramCacheKey = () => key;
+  mat.customProgramCacheKey = () => BUND_STONE_KEY;
 }
 export const bundStone = new THREE.MeshStandardMaterial({
   color: 0xe4d2b4, roughness: 0.78, metalness: 0.03,
   emissive: new THREE.Color(0xffb15a), emissiveIntensity: 0,
 });
-shadeBundStone(bundStone, 'lm-bund-stone-11', 0);
+shadeBundStone(bundStone, 0);
 export const bundPlain = new THREE.MeshStandardMaterial({
   color: 0xeadcc4, roughness: 0.64, metalness: 0.04,
   emissive: new THREE.Color(0xffb15a), emissiveIntensity: 0,
 });
-shadeBundStone(bundPlain, 'lm-bund-plain-11', 1);
+shadeBundStone(bundPlain, 1);
 export const customsWall = new THREE.MeshStandardMaterial({
   color: 0xe6d4b6, roughness: 0.76, metalness: 0.03,
   emissive: new THREE.Color(0xffb15a), emissiveIntensity: 0,
 });
-shadeBundStone(customsWall, 'lm-customs-wall-7', 0);
+shadeBundStone(customsWall, 0);
 const jointMat = new THREE.MeshStandardMaterial({ color: 0x6e6558, roughness: 0.84, metalness: 0.02 });
 const mullionMat = new THREE.MeshStandardMaterial({ color: 0x2a3136, roughness: 0.4, metalness: 0.4 });
 const bundGlass = new THREE.MeshStandardMaterial({

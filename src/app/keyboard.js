@@ -1,5 +1,5 @@
 // Keyboard movement: WASD or the arrow keys slide the view, Shift runs, N
-// toggles day and night.
+// toggles day and night, Escape closes the building card.
 import * as THREE from 'three';
 
 const MOVE_KEYS = {
@@ -12,13 +12,14 @@ function typing(event) {
   return event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]');
 }
 
-export function createKeyboard({ camera, controls, onNight }) {
+export function createKeyboard({ camera, controls, onNight, onEscape }) {
   const keys = new Set();
   const forward = new THREE.Vector3();
   const right = new THREE.Vector3();
   const delta = new THREE.Vector3();
 
   window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { onEscape?.(); return; }
     if (typing(event) || event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key.toLowerCase();
     keys.add(key);

@@ -93,7 +93,10 @@ export function buildRoadGraph(roads, signals) {
   const crosswalks = [];
   for (const piece of pieces) {
     const length = polylineLength(piece.points);
-    if (length < 4) continue;
+    // Short pieces are kept: OSM splits a street at every junction, and the
+    // few metres between the two halves of a dual carriageway are often
+    // all that joins them. Dropping them cut the network into dead ends.
+    if (length < 0.5) continue;
     // Keep the simulated stream on a lane centre rather than a divider.
     // On a shared single lane keep opposing traffic to the right.
     const { lanes = 2, width, oneway } = piece.road;
@@ -118,7 +121,7 @@ export function buildRoadGraph(roads, signals) {
     }
     const end = piece.points.at(-1);
     const junction = isSplit(end) || nodes[b]?.signal;
-    if (junction && piece.road.cls !== ROAD.MOTORWAY && piece.road.cls !== ROAD.LINK) {
+    if (junction && length >= 4 && piece.road.cls !== ROAD.MOTORWAY && piece.road.cls !== ROAD.LINK) {
       const mark = crosswalk(piece.points, piece.y, Math.min(piece.road.width, 46));
       if (mark) crosswalks.push(mark);
     }
