@@ -8,10 +8,11 @@ import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains
 import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/materials.js';
 import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
-import { LampLight } from './world/lamplight.js';
+import { LampLight, lampWarmScene } from './world/lamplight.js';
 import { DETAIL_LAYER, WaterMirror, WATER_LAYER } from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
+import { warmShaders } from './app/warmup.js';
 import { createStreets } from './app/streets.js';
 import { syncBridgeNight } from './world/bridges.js';
 import { syncEmbankmentNight } from './world/embankment.js';
@@ -328,6 +329,12 @@ async function boot() {
     originX, originZ, step, cols, rows,
   });
   applySun(true);
+  // Compile every material now rather than when it first comes into view.
+  warmShaders(renderer, scene, [
+    { camera },
+    ...(mirror.enabled ? [{ camera: mirror.camera, clipped: true }] : []),
+    { scene: lampWarmScene(), camera: lampLight.camera },
+  ]);
 }
 
 // The frame loop picks up a new hour, so the shadow redraw is not lost.
