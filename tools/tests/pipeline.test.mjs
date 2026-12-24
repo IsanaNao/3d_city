@@ -45,12 +45,13 @@ test('a --bbox of its own is its own area, centred on itself, and a reversed box
 });
 
 // A fake network: Overpass answers with a few streets and blocks around the
-// box, the Terrarium tiles fail, and Open-Meteo gives a flat 5 m.
+// box, the Terrarium tiles are missing, and Open-Meteo gives a flat 5 m.
 function fakeNetwork(calls) {
   return async (url, options = {}) => {
     const href = String(url);
     calls.push(href.split('?')[0]);
-    if (href.includes('elevation-tiles-prod')) return new Response('', { status: 500 });
+    // A missing tile is not retried, so the fallback is reached at once.
+    if (href.includes('elevation-tiles-prod')) return new Response('', { status: 404 });
     if (href.includes('open-meteo')) {
       const n = new URL(href).searchParams.get('latitude').split(',').length;
       return Response.json({ elevation: Array(n).fill(5) });
@@ -120,16 +121,21 @@ test('the pipeline downloads and compiles the box it was given, and reuses the d
     // the raw data marked unfinished: neither reused nor compiled.
     const third = at(['--bbox=31.120,121.420,31.123,121.4235']);
     const network = globalThis.fetch;
-    globalThis.fetch = async (url, options) => (/elevation|open-meteo/.test(String(url)) ? new Response('', { status: 503 }) : network(url, options));
+    globalThis.fetch = async (url, options) => (/elevation|open-meteo/.test(String(url)) ? new Response('', { status: 400 }) : network(url, options));
     await assert.rejects(fetchArea(third));
     globalThis.fetch = network;
     assert.equal(rawRecord(third.rawDir).pending, true);
     await assert.rejects(compileArea(moved), /did not finish/);
     await assert.rejects(compileArea(third), /did not finish/);
+    // A run stopped while writing one answer leaves it cut short: it is asked for again.
+    const cut = path.join(third.rawDir, 'osm-land.part.json');
+    fs.writeFileSync(cut, fs.readFileSync(cut, 'utf8').slice(0, 20));
     const before = calls.length;
     await fetchArea(third);
+    assert.equal(calls.slice(before).filter((c) => c.includes('interpreter')).length, 1, 'only the cut answer is asked for again');
     assert.ok(calls.length > before, 'an unfinished download is fetched again');
     assert.equal(rawRecord(third.rawDir).pending, undefined);
+    assert.deepEqual(fs.readdirSync(third.rawDir).filter((f) => f.includes('.part.')), []);
     await compileArea(third);
   } finally {
     globalThis.fetch = realFetch;

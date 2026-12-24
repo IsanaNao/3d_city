@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { duskHaze, shanghaiClock, sunVector } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
-import { boatPose, createBoats, stepBoats } from './sim/crowd.js';
+import { BUND_CROWD, CENTRED_CROWD, boatPose, createBoats, inBundFrame, stepBoats } from './sim/crowd.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
 import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/materials.js';
 import { Environment, installSkyLight } from './world/environment.js';
@@ -380,7 +380,7 @@ async function boot() {
   } = city.terrain;
   streets.start(new URL(`${city.root}roads.json`, location.href).href, {
     originX, originZ, step, cols, rows,
-  });
+  }, inBundFrame(city.manifest.origin) ? BUND_CROWD : CENTRED_CROWD);
   applySun(true);
   // Compile every material now rather than when it first comes into view.
   // The mirror draws the same scene with the same programs as the view.
@@ -391,16 +391,30 @@ async function boot() {
 }
 
 // The frame loop picks up a new hour, so the shadow redraw is not lost.
-timeInput.addEventListener('input', () => { hour = Number(timeInput.value); });
-document.querySelector('#now').addEventListener('click', () => {
+timeInput.addEventListener('input', () => { hour = Number(timeInput.value); followClock = false; });
+// 上海此刻 keeps following the clock, so a page left open turns to dusk on
+// time, until the slider or the day/night button sets an hour by hand.
+// ?time=now opens the page as if 上海此刻 had been pressed, for a screen
+// left on a wall.
+let followClock = params.get('time') === 'now';
+let clockCheck = 0;
+function readClock() {
   const now = shanghaiClock();
-  hour = now.hour;
+  // A whole minute at a time: the shadows are redrawn when the hour changes.
+  hour = Math.floor(now.hour * 60) / 60;
+  if (now.dayOfYear !== dayOfYear) litHour = NaN;
   dayOfYear = now.dayOfYear;
   dateLabel = `${now.month}月${now.day}日 `;
   timeInput.value = String(hour);
+}
+if (followClock) readClock();
+document.querySelector('#now').addEventListener('click', () => {
+  followClock = true;
+  readClock();
   litHour = NaN;
 });
 document.querySelector('#night').addEventListener('click', () => {
+  followClock = false;
   hour = hour > 16 || hour < 6 ? 10.5 : 21;
   timeInput.value = String(hour);
 });
@@ -424,9 +438,21 @@ window.addEventListener('resize', onResize);
   window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
     .addEventListener('change', () => { onResize(); watchPixelRatio(); }, { once: true });
 }());
-renderer.domElement.addEventListener('pointerdown', (event) => { press = [event.clientX, event.clientY]; });
+// A left click or a one-finger tap picks; a drag, a right-button turn or a
+// gesture with more than one finger down does not.
+const downPointers = new Set();
+renderer.domElement.addEventListener('pointerdown', (event) => {
+  // The first pointer of a new gesture: a lift that never arrived must not
+  // leave a stale pointer behind and block every later tap.
+  if (event.isPrimary) downPointers.clear();
+  downPointers.add(event.pointerId);
+  press = downPointers.size === 1 && event.button === 0 ? [event.clientX, event.clientY, event.pointerId] : null;
+});
+const lift = (event) => { downPointers.delete(event.pointerId); };
+renderer.domElement.addEventListener('pointercancel', (event) => { lift(event); press = null; });
 renderer.domElement.addEventListener('pointerup', (event) => {
-  if (!press) return;
+  lift(event);
+  if (!press || press[2] !== event.pointerId) return;
   const dx = event.clientX - press[0];
   const dy = event.clientY - press[1];
   press = null;
@@ -463,6 +489,10 @@ renderer.setAnimationLoop(() => {
   const frameDt = clock.getDelta();
   const dt = Math.min(0.05, frameDt);
   cityUniforms.uTime.value += dt;
+  if (followClock && (clockCheck += frameDt) > 20) {
+    clockCheck = 0;
+    readClock();
+  }
   const moved = controls.update();
   keyboard.move(dt);
   blockCamera();

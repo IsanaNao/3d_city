@@ -108,7 +108,7 @@ export function createStreets({ scene, onReady }) {
     // The road graph is fetched and parsed by the worker itself.
     // `grid` (the terrain's origin, step and size) lets the worker measure the
     // road distance field the ground paint needs.
-    start(url, grid = null) {
+    start(url, grid = null, crowdBox = undefined) {
       try {
         worker = new Worker(new URL('../sim/worker.js', import.meta.url), { type: 'module' });
       } catch (error) {
@@ -146,7 +146,7 @@ export function createStreets({ scene, onReady }) {
       // A script error inside the worker would otherwise leave `busy` set
       // and the traffic frozen without a word.
       worker.onerror = (event) => stop(event.message || 'worker error');
-      worker.postMessage({ type: 'init', url, grid });
+      worker.postMessage({ type: 'init', url, grid, crowdBox });
     },
     request,
     // Even parked traffic needs culling after a camera move.

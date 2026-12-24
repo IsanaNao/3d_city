@@ -336,3 +336,18 @@ test('without a river centreline, boats keep only lanes that lie on water', () =
   assert.equal(boats.length, 3);
   assert.ok(boats.every((b) => b.x === -900));
 });
+
+test('people walk around the centre of an area that is not the Bund', async () => {
+  const { AREAS } = await import('../pipeline/config.mjs');
+  const { BUND_ORIGIN, CENTRED_CROWD, createCrowd, inBundFrame } = await import('../../src/sim/crowd.js');
+  assert.deepEqual(BUND_ORIGIN, AREAS.bund.origin);
+  assert.ok(inBundFrame({ lon: AREAS.bund.origin[0], lat: AREAS.bund.origin[1] }));
+  assert.ok(!inBundFrame({ lon: 121.47, lat: 31.23 }));
+  // One pavement 1 km east of the centre: outside the Bund crowd window, inside a centred one.
+  const nodes = [{ x: 1000, y: 4, z: 0 }, { x: 1000, y: 4, z: 200 }];
+  const walks = [{ a: 0, b: 1, cls: 2, sidewalk: 3, points: [1000, 4, 0, 1000, 4, 200] }];
+  const { prepareGraph } = await import('../../src/sim/traffic.js');
+  const prepared = prepareGraph({ nodes, edges: [], walks });
+  assert.equal(createCrowd(prepared).people.length, 0);
+  assert.ok(createCrowd(prepared, { box: CENTRED_CROWD }).people.length > 0);
+});

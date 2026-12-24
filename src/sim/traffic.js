@@ -24,16 +24,23 @@ export function prepareGraph(data) {
     const n = path.pts.length;
     const head1 = n > 1 ? headingOf(path.pts[n - 1].x - path.pts[n - 2].x, path.pts[n - 1].z - path.pts[n - 2].z) : head0;
     return { ...edge, path, head0, head1, length: path.length };
-  }).filter((edge) => edge.length > 4);
+  }).filter((edge) => edge.length > 0.5);
   const out = Array.from({ length: (data.nodes || []).length }, () => []);
   edges.forEach((edge, index) => {
     if (out[edge.a]) out[edge.a].push(index);
   });
+  // Where traffic enters the area: edges whose start no edge leads to, such
+  // as one-way streets cut by the area's edge. Counted over every edge, the
+  // short ones dropped above included, so a street fed only by a short
+  // connector is not taken for an entry in the middle of the city.
+  const incoming = new Uint32Array((data.nodes || []).length);
+  for (const edge of data.edges || []) if (edge.b < incoming.length) incoming[edge.b]++;
+  const entries = edges.map((edge, index) => (incoming[edge.a] ? -1 : index)).filter((i) => i >= 0);
   const walks = (data.walks || []).map((edge) => {
     const path = pathFromFlat(edge.points);
     return { ...edge, path, length: path.length };
   }).filter((edge) => edge.length > 12);
-  return { nodes: data.nodes || [], edges, out, walks };
+  return { nodes: data.nodes || [], edges, out, walks, entries };
 }
 
 function weightedPick(items, rng) {
@@ -96,6 +103,25 @@ function spawn(sim, rng) {
   };
 }
 
+// A car that reaches a dead end leaves the area and comes back in at one
+// of its entries, behind any car still near the start, rather than
+// appearing in the middle of a street, possibly in full view.
+function reenter(sim, rng) {
+  const entries = sim.graph.entries || [];
+  for (let attempt = 0; attempt < 4 && entries.length; attempt++) {
+    const index = entries[Math.floor(rng() * entries.length)];
+    const edge = sim.graph.edges[index];
+    const first = sim.buckets?.get(index)?.[0];
+    if (first && first.dist < 12) continue;
+    // Claimed for the rest of this step, so a second car reaching a dead
+    // end in the same step does not come in on top of this one.
+    if (sim.claimed?.has(index)) continue;
+    sim.claimed?.add(index);
+    return { edge: index, dist: 0, speed: edge.speed * 0.6, rate: 0.78 + rng() * 0.35, stopping: false };
+  }
+  return { ...spawn(sim, rng), stopping: false };
+}
+
 export function createSim(graph, { count = 80, seed = 1 } = {}) {
   const rng = mulberry32(seed);
   const cars = [];
@@ -113,6 +139,7 @@ export function stepSim(sim, dt) {
   // Each car only needs the car just ahead on its edge. Sorting per edge once
   // and linking neighbours keeps the step linear in the number of cars.
   const buckets = sim.buckets || (sim.buckets = new Map());
+  (sim.claimed || (sim.claimed = new Set())).clear();
   for (const list of buckets.values()) list.length = 0;
   for (const car of sim.cars) {
     let list = buckets.get(car.edge);
@@ -173,7 +200,7 @@ export function stepSim(sim, dt) {
     if (car.dist >= edge.length) {
       const next = pickNext(sim, edge);
       if (next == null) {
-        Object.assign(car, spawn(sim, sim.rng), { stopping: false });
+        Object.assign(car, reenter(sim, sim.rng));
         continue;
       }
       car.dist = Math.max(0, car.dist - edge.length);

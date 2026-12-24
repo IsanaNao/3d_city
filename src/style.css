@@ -88,6 +88,12 @@ button:hover { border-color: var(--brass); }
 }
 #hint { left: 20px; bottom: 28px; }
 #hint p { margin: 0; }
+/* A tablet has no right button, wheel or keys: tell it about fingers. */
+#hint .for-touch { display: none; }
+@media (pointer: coarse) {
+  #hint .for-mouse { display: none; }
+  #hint .for-touch { display: block; }
+}
 #credit { right: 18px; bottom: 16px; max-width: min(420px, 46vw); text-align: right; }
 #credit a { color: var(--brass); }
 
