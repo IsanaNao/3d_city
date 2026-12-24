@@ -15,6 +15,7 @@ import {
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
 import { showProblem } from './app/problem.js';
+import { pick } from './app/pick.js';
 import { createLayout } from './app/layout.js';
 import { createQualityGovernor } from './app/quality.js';
 import { warmShaders } from './app/warmup.js';
@@ -251,20 +252,25 @@ function blockCamera() {
   _lastTarget.copy(controls.target);
 }
 
+function showCard(name, detail) {
+  inspect.hidden = false;
+  // OSM names are free text: set them as text, never as markup.
+  const title = document.createElement('h2');
+  title.textContent = name;
+  const line = document.createElement('p');
+  line.textContent = detail;
+  inspect.replaceChildren(title, line);
+}
+
 function showBuilding(hit) {
   const list = hit.object.userData.buildings;
   const id = hit.object.geometry.getAttribute('aId')?.getX(hit.face.a);
   const info = list?.[id | 0];
   if (!info) { inspect.hidden = true; return; }
-  inspect.hidden = false;
-  // OSM names are free text: set them as text, never as markup.
-  const title = document.createElement('h2');
-  title.textContent = info.name || '未命名建筑';
-  const line = document.createElement('p');
-  line.textContent = `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`;
-  inspect.replaceChildren(title, line);
+  showCard(info.name || '未命名建筑', `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`);
 }
 
+// Manifests from before presets were compiled in: the Bund area.
 function presetsFor(bounds) {
   const cx = (bounds.minX + bounds.maxX) / 2;
   const cz = (bounds.minZ + bounds.maxZ) / 2;
@@ -341,7 +347,9 @@ async function boot() {
   for (const h of city.terrain.heights) if (h < lowest) lowest = h;
   beyond.position.y = Math.min(waterLevel, lowest) - 1.5;
 
-  boats = createBoats(waterLevel, city.manifest.riverCenter);
+  boats = createBoats(waterLevel, city.manifest.riverCenter, {
+    overWater: (x, z) => streamer.heightAt(x, z) < waterLevel - 0.2,
+  });
   boatMesh = createBoatFleet(boats.length);
   scene.add(boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake);
   const lines = prepareLines(city.rails);
@@ -426,8 +434,9 @@ renderer.domElement.addEventListener('pointerup', (event) => {
   pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
   pointer.y = -(event.clientY / window.innerHeight) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObjects(streamer.pickables, false)[0];
-  if (hit) showBuilding(hit);
+  const picked = pick(raycaster, streamer);
+  if (picked?.landmark) showCard(picked.landmark.name, `地标 · 约 ${Math.round(picked.landmark.h)} 米`);
+  else if (picked?.building) showBuilding(picked.building);
   else inspect.hidden = true;
 });
 

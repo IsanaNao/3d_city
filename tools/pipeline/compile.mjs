@@ -7,7 +7,7 @@ import { collectBridges } from './bridges.mjs';
 import { mulberry32 } from '../../src/shared/rng.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
 import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
-import { rawRecord, resolveArea, sameBbox } from './config.mjs';
+import { AREAS, rawRecord, resolveArea, sameBbox } from './config.mjs';
 import { buildRoadGraph } from './graph.mjs';
 import {
   centroid, clipPolygon, clipPolyline, ensureWinding, finalizeRing, offsetSides,
@@ -343,7 +343,16 @@ function trimEmbankments(lines, rect) {
 // Vertical flood wall and a raised walk along the Bund and the Lujiazui shore.
 // Riverside greens (滨江公园, 陆家嘴绿地) are tagged as parks down to the water,
 // but the real edge there is still the flood wall. The lawn stays behind the walk.
-export function collectEmbankments(land) {
+// The frontage windows are in the Bund area's coordinates. An area with
+// another origin has no Bund wall: there they turned whatever water edge
+// fell inside the windows into the Bund's flood wall.
+export function inBundFrame(origin) {
+  const bund = AREAS.bund.origin;
+  return !!origin && Math.abs(origin[0] - bund[0]) < 1e-7 && Math.abs(origin[1] - bund[1]) < 1e-7;
+}
+
+export function collectEmbankments(land, { bundFrame = true } = {}) {
+  if (!bundFrame) return [];
   const segments = [];
   const waters = land.filter((f) => f.kind === LAND.WATER && f.rings?.[0] && polygonArea(f.rings[0]) > 80000);
   for (const water of waters) {
@@ -377,7 +386,7 @@ export function collectEmbankments(land) {
 
 // A paved strip along the outside of a wide channel, so the bank meets the
 // water. The Bund and Lujiazui frontages are walls instead, built separately.
-export function bankQuays(land) {
+export function bankQuays(land, { bundFrame = true } = {}) {
   const waters = land.filter((f) => f.kind === LAND.WATER && f.rings?.[0] && polygonArea(f.rings[0]) > 80000);
   const quays = [];
   for (const water of waters) {
@@ -402,8 +411,8 @@ export function bankQuays(land) {
         let oz = (p1[0] - p0[0]) / slen;
         if (pointInPoly(mx + ox * 5, mz + oz * 5, ring)) { ox = -ox; oz = -oz; }
         if (pointInPoly(mx + ox * 5, mz + oz * 5, ring)) continue;
-        if (frontageKind(mx, mz, ox)) continue;
-        const bund = ox < -0.35 && mz > -1200 && mz < 1100;
+        if (bundFrame && frontageKind(mx, mz, ox)) continue;
+        const bund = bundFrame && ox < -0.35 && mz > -1200 && mz < 1100;
         const depth = bund ? 48 : 16;
         const near = 1.2;
         const q0 = [p0[0] + ox * near, p0[1] + oz * near];
@@ -962,7 +971,14 @@ export function settleGround(grid, rings) {
   return { ...grid, heights: out };
 }
 
-function cameraPresets(buildings, bounds) {
+const BUND = [121.4905, 31.2400];
+const LUJIAZUI = [121.5015, 31.2370];
+const holds = (bbox, [lon, lat]) => !!bbox && lon > bbox.west && lon < bbox.east && lat > bbox.south && lat < bbox.north;
+
+// The two close views frame the tallest building from the west and from
+// the south-east. They are named after the Bund and Lujiazui only when the
+// area holds them; a box elsewhere in the city got buttons with those names.
+export function cameraPresets(buildings, bounds, bbox = null) {
   let focus = null;
   for (const building of buildings) {
     const h = building.topY - building.baseY;
@@ -984,14 +1000,12 @@ function cameraPresets(buildings, bounds) {
       target: [focus.x, Math.min(70, focus.h * 0.1), focus.z - span * 0.04],
     },
     {
-      id: 'bund',
-      name: '外滩',
+      ...(holds(bbox, BUND) ? { id: 'bund', name: '外滩' } : { id: 'west', name: '西侧近景' }),
       position: [focus.x - 460, 130, focus.z + 150],
       target: [focus.x, Math.min(120, focus.h * 0.18), focus.z],
     },
     {
-      id: 'lujiazui',
-      name: '陆家嘴',
+      ...(holds(bbox, LUJIAZUI) ? { id: 'lujiazui', name: '陆家嘴' } : { id: 'southeast', name: '东南近景' }),
       position: [focus.x + 220, 165, focus.z + 260],
       target: [focus.x, Math.min(150, focus.h * 0.22), focus.z],
     },
@@ -1035,8 +1049,9 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     return y;
   };
   const parsed = parseCity(elements, proj, sampleHeight);
-  bankQuays(parsed.land);
-  const embankments = trimEmbankments(collectEmbankments(parsed.land), areaRect);
+  const bundFrame = inBundFrame(area.origin);
+  bankQuays(parsed.land, { bundFrame });
+  const embankments = trimEmbankments(collectEmbankments(parsed.land, { bundFrame }), areaRect);
   markBundRow(parsed.buildings);
   const tagged = parsed.buildings.filter((b) => b.realColour).length;
   const roofs = parsed.buildings.filter((b) => b.roofColor != null).length;
@@ -1198,7 +1213,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     });
   }
 
-  const presets = cameraPresets(parsed.buildings, bounds);
+  const presets = cameraPresets(parsed.buildings, bounds, area.bbox);
   const manifest = {
     id: area.id,
     name: area.name,

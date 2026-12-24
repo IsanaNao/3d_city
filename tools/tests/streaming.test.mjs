@@ -327,3 +327,12 @@ test('boats shrink away at the ends of the river instead of jumping between them
     }
   }
 });
+
+test('without a river centreline, boats keep only lanes that lie on water', () => {
+  assert.equal(createBoats(2, null).length, 9);
+  assert.equal(createBoats(2, null, { overWater: () => false }).length, 0);
+  // Water only west of x = -800: the lane at -900 stays, -760 and -420 go.
+  const boats = createBoats(2, null, { overWater: (x) => x < -800 });
+  assert.equal(boats.length, 3);
+  assert.ok(boats.every((b) => b.x === -900));
+});

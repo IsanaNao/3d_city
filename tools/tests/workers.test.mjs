@@ -207,3 +207,36 @@ test('tiles compiled by older code stop the start-up with a clear notice', () =>
   if (TILE_VERSION === 3) assert.doesNotThrow(() => checkTileVersion({}));
   else assert.throws(() => checkTileVersion({}));
 });
+
+test('panning back and forth over a tile edge does not reload the edge row', async (t) => {
+  const keys = Array.from({ length: 20 }, (_, i) => `${i}_0`);
+  const { stream, workers, camera } = await streaming(t, keys);
+  let fetched = 0;
+  replaceGlobal(t, 'fetch', async (url) => {
+    fetched++;
+    const [, tx, tz] = url.match(/t_(\d+)_(\d+)\.tile/);
+    return new Response(encodeTile({ tx: Number(tx), tz: Number(tz) }));
+  });
+  // Load on the main thread, which the test can drive to completion.
+  for (const worker of workers) worker.onerror({ message: 'gone' });
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) { stream.update(); await new Promise((resolve) => setImmediate(resolve)); }
+  };
+  camera.position.set(10.5 * 256, 0, 128);
+  await settle();
+  const first = fetched;
+  const loaded = stream.loadedCount;
+  assert.ok(loaded >= 9);
+  // Over the edge into the next tile and back.
+  for (const x of [11.2, 10.5, 11.2, 10.5]) {
+    camera.position.x = x * 256;
+    await settle();
+  }
+  assert.ok(fetched - first <= 1, `reloaded ${fetched - first} tiles`);
+  // Far away, the old tiles do go.
+  camera.position.x = 1.5 * 256;
+  await settle();
+  camera.position.x = 18.5 * 256;
+  await settle();
+  assert.ok(stream.loadedCount <= loaded + 2, `${stream.loadedCount} tiles kept`);
+});

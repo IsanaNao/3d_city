@@ -156,13 +156,24 @@ export function repaintTerrain(group, col) {
 const _near = new THREE.Vector3();
 
 // Distance to the nearest point of each chunk picks its step.
+const levelAt = (d) => (d < 1100 ? 0 : d < 2400 ? 1 : d < 4800 ? 2 : 3);
+
+// A chunk turns finer as soon as the camera comes within a limit, and
+// coarser only 8% beyond it, so a camera resting on a limit does not swap
+// the chunk's detail back and forth.
+export function terrainLevel(d, current) {
+  const fine = levelAt(d);
+  if (current == null || fine < current) return fine;
+  return Math.max(current, levelAt(d / 1.08));
+}
+
 export function updateTerrainLod(group, camera) {
   const eye = camera.position;
   for (const mesh of group.userData.chunks || []) {
     const box = mesh.geometry.boundingBox;
     box.clampPoint(eye, _near);
     const d = _near.distanceTo(eye);
-    const level = d < 1100 ? 0 : d < 2400 ? 1 : d < 4800 ? 2 : 3;
+    const level = terrainLevel(d, mesh.userData.level);
     if (level === mesh.userData.level) continue;
     mesh.userData.level = level;
     mesh.geometry.setIndex(mesh.userData.levels[level]);

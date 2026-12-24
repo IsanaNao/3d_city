@@ -4,7 +4,7 @@ import { makeProjection } from '../../src/shared/geo.js';
 import { approachIsGreen, createSim, prepareGraph, stepSim } from '../../src/sim/traffic.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { LAND } from '../../src/shared/kinds.js';
-import { bankQuays, carveWater, collectEmbankments, compileDataset, settleGround } from '../pipeline/compile.mjs';
+import { bankQuays, cameraPresets, carveWater, collectEmbankments, compileDataset, inBundFrame, settleGround } from '../pipeline/compile.mjs';
 import { liftAlong, parseCity } from '../pipeline/osm.mjs';
 import { clipPolygon, finalizeRing, offsetPolyline, polygonArea, resamplePolyline } from '../pipeline/geom.mjs';
 import { buildRoadGraph } from '../pipeline/graph.mjs';
@@ -355,6 +355,14 @@ test('the Bund and Lujiazui shores keep a hard embankment where a park meets the
   const kept = collectEmbankments([water, park]);
   assert.ok(kept.some((line) => line.id === 'bund' && line.width >= 40));
   assert.ok(kept.some((line) => line.id === 'lujiazui'));
+  // The same water in an area centred elsewhere is no Bund.
+  assert.deepEqual(collectEmbankments([water], { bundFrame: false }), []);
+  assert.ok(inBundFrame([121.4978, 31.239]));
+  assert.ok(!inBundFrame([121.47, 31.23]));
+  // Its whole outline is then a paved bank, with no frontage gaps.
+  const elsewhere = [{ ...water, rings: [water.rings[0].map((p) => [...p])] }];
+  const inFrame = [{ ...water, rings: [water.rings[0].map((p) => [...p])] }];
+  assert.ok(bankQuays(elsewhere, { bundFrame: false }) > bankQuays(inFrame));
 });
 
 test('a wide channel grows a paved bank on the land side', () => {
@@ -395,4 +403,15 @@ test('worker pose buffers match the simulation and segments cover every edge', a
     assert.ok(Number.isFinite(people[0]));
   }
   assert.equal(roadSegmentBuffer(roads).length, 2 * 2 * 4);
+});
+
+test('close views are named after the Bund and Lujiazui only when the area holds them', () => {
+  const bounds = { minX: -500, maxX: 500, minZ: -500, maxZ: 500 };
+  const tower = [{ topY: 200, baseY: 0, centroid: [10, 20] }];
+  const names = (bbox) => cameraPresets(tower, bounds, bbox).map((p) => `${p.id}:${p.name}`);
+  assert.deepEqual(names({ south: 31.1985, west: 121.4685, north: 31.2665, east: 121.5565 }), ['overview:俯瞰', 'bund:外滩', 'lujiazui:陆家嘴']);
+  // People's Square: neither.
+  assert.deepEqual(names({ south: 31.225, west: 121.465, north: 31.240, east: 121.482 }), ['overview:俯瞰', 'west:西侧近景', 'southeast:东南近景']);
+  // Pudong only.
+  assert.deepEqual(names({ south: 31.225, west: 121.495, north: 31.245, east: 121.515 }).slice(1), ['west:西侧近景', 'lujiazui:陆家嘴']);
 });
