@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, Group, Mesh, PerspectiveCamera, Raycaster, Scene, Vector3 } from 'three';
+import { BoxGeometry, Group, Mesh, PerspectiveCamera, Raycaster, Scene, SphereGeometry, TorusKnotGeometry, Vector3 } from 'three';
 import { createCollisionIndex } from '../../src/world/collision.js';
 import { createStreamer } from '../../src/world/streamer.js';
 import { encodeTile } from '../../src/shared/tileformat.js';
@@ -115,4 +115,48 @@ test('swapping tiles at equal count refreshes collision, picking and shadow stat
   assert.notEqual(stream.pickables[0], original);
   assert.equal(sweep(0), Infinity);
   assert.ok(Number.isFinite(sweep(camera.position.x)));
+});
+
+test('landmark meshes get a BVH in idle time and hit exactly where a plain raycast does', async () => {
+  const index = createCollisionIndex();
+  const model = new Group();
+  const knot = new Mesh(new TorusKnotGeometry(40, 9, 200, 24));
+  const ball = new Mesh(new SphereGeometry(25, 48, 32));
+  ball.position.set(0, 120, 0);
+  model.add(knot, ball);
+  model.position.set(300, 60, -200);
+  model.rotation.y = 0.7;
+  model.updateMatrixWorld(true);
+  const ref = new Raycaster();
+  const plain = (from, to) => {
+    ref.ray.origin.copy(from);
+    ref.ray.direction.subVectors(to, from).normalize();
+    ref.far = from.distanceTo(to);
+    return ref.intersectObject(model, true)[0]?.distance ?? Infinity;
+  };
+  const sweeps = [];
+  for (let i = 0; i < 60; i++) {
+    const a = (i / 60) * Math.PI * 2;
+    const from = new Vector3(300 + Math.cos(a) * 150, 20 + (i % 9) * 20, -200 + Math.sin(a) * 150);
+    const to = new Vector3(300 - Math.cos(a * 1.3) * 30, 60 + (i % 5) * 25, -200 - Math.sin(a) * 30);
+    sweeps.push([from, to, plain(from, to)]);
+  }
+  assert.ok(sweeps.filter(([, , d]) => d < Infinity).length > 20);
+  const indexBefore = knot.geometry.index.array.slice();
+  index.add(model, { accelerate: true });
+  assert.equal(index.pendingTrees, 2);
+  // Before the trees exist the ordinary raycast answers.
+  for (const [from, to, d] of sweeps) assert.equal(index.distance(from, to), d);
+  while (index.pendingTrees || !knot.geometry.boundsTree || !ball.geometry.boundsTree) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  for (const [from, to, d] of sweeps) {
+    const got = index.distance(from, to);
+    if (d === Infinity) assert.equal(got, Infinity);
+    else assert.ok(Math.abs(got - d) < 1e-6, `${got} vs ${d}`);
+  }
+  // Indirect trees leave the drawn index buffer as it was.
+  assert.deepEqual(knot.geometry.index.array, indexBefore);
+  index.remove(model);
+  assert.equal(knot.geometry.boundsTree, undefined);
 });

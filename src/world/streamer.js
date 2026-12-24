@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { hardBankHash, embankmentSegments, segDist } from '../shared/bank.js';
+import {
+  distanceField, embankmentSegments, hardBankHash, roadNearField, segmentsFromFlat,
+} from '../shared/bank.js';
 import { TILE, tileKey, tileOf } from '../shared/geo.js';
 import { KIND_NAME, PROP } from '../shared/kinds.js';
 import { decodeTerrain, sampleGrid } from '../shared/terrain.js';
@@ -31,42 +33,24 @@ function setAttr(geo, name, array, size) {
   geo.setAttribute(name, new THREE.BufferAttribute(array, size));
 }
 
+// Bounds measured in the tile worker; three.js would otherwise walk every
+// vertex on the main thread for culling, picking and collision.
+function setBounds(geo, b) {
+  if (!b) return;
+  geo.boundingBox = new THREE.Box3(new THREE.Vector3().fromArray(b.min), new THREE.Vector3().fromArray(b.max));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(b.center), b.radius);
+}
+
 function blockHash(ix, iz) {
   let n = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
   n = Math.imul(n ^ (n >>> 13), 1274126177);
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 
-// For every grid point, the distance to the nearest segment less its half
-// width, written only within `pad` metres of a segment.
-function distanceField(grid, segments, pad, field) {
-  const { originX, originZ, step, cols, rows } = grid;
-  for (const seg of segments) {
-    const reach = pad + (seg.width || 0);
-    const c0 = Math.max(0, Math.floor((Math.min(seg.ax, seg.bx) - reach - originX) / step));
-    const c1 = Math.min(cols - 1, Math.ceil((Math.max(seg.ax, seg.bx) + reach - originX) / step));
-    const r0 = Math.max(0, Math.floor((Math.min(seg.az, seg.bz) - reach - originZ) / step));
-    const r1 = Math.min(rows - 1, Math.ceil((Math.max(seg.az, seg.bz) + reach - originZ) / step));
-    for (let r = r0; r <= r1; r++) {
-      const z = originZ + r * step;
-      for (let c = c0; c <= c1; c++) {
-        const d = segDist(originX + c * step, z, seg.ax, seg.az, seg.bx, seg.bz) - (seg.width || 0);
-        const i = r * cols + c;
-        if (d < field[i]) field[i] = d;
-      }
-    }
-  }
-  return field;
-}
-
 function roadSegments(roads) {
   const out = [];
   // From the traffic worker: a flat ax az bx bz buffer.
-  if (roads?.segments) {
-    const s = roads.segments;
-    for (let k = 0; k + 3 < s.length; k += 4) out.push({ ax: s[k], az: s[k + 1], bx: s[k + 2], bz: s[k + 3] });
-    return out;
-  }
+  if (roads?.segments) return segmentsFromFlat(roads.segments);
   for (const edge of roads?.edges || []) {
     const p = edge.points;
     if (!p || p.length < 6) continue;
@@ -111,7 +95,9 @@ function terrainSheet(grid, waterLevel, embankments) {
 // patchwork of turf and yards in the blocks; parks and plazas still overlay it.
 function paintTerrain(sheet, roads) {
   const { grid, pos, col, bank, wet } = sheet;
-  const nearRoad = distanceField(grid, roadSegments(roads), 22, new Float32Array(grid.cols * grid.rows).fill(40));
+  // The traffic worker sends this field with its first reply. Measuring it
+  // here took a large share of a frame on a city-sized grid.
+  const nearRoad = roads?.nearRoad?.length === grid.cols * grid.rows ? roads.nearRoad : roadNearField(grid, roadSegments(roads));
   const n = grid.cols * grid.rows;
   for (let i = 0; i < n; i++) {
     const x = pos[i * 3];
@@ -293,6 +279,7 @@ export function createStreamer({ scene, getView }) {
       setAttr(geo, 'aKind', b.aKind, 1);
       setAttr(geo, 'aId', b.aId, 1);
       setAttr(geo, 'aWall', b.aWall, 3);
+      setBounds(geo, tile.bounds.building);
       const mesh = new THREE.Mesh(geo, buildingMat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -305,6 +292,7 @@ export function createStreamer({ scene, getView }) {
       setAttr(geo, 'position', tile.land.position, 3);
       setAttr(geo, 'normal', tile.land.normal, 3);
       setAttr(geo, 'color', tile.land.color, 3);
+      setBounds(geo, tile.bounds.land);
       const mesh = new THREE.Mesh(geo, groundMat);
       mesh.receiveShadow = true;
       mesh.layers.set(DETAIL_LAYER);
@@ -315,6 +303,7 @@ export function createStreamer({ scene, getView }) {
       const geo = new THREE.BufferGeometry();
       setAttr(geo, 'position', tile.water.position, 3);
       setAttr(geo, 'normal', tile.water.normal, 3);
+      setBounds(geo, tile.bounds.water);
       const mesh = new THREE.Mesh(geo, waterMat);
       mesh.layers.set(WATER_LAYER);
       group.add(mesh);
@@ -328,8 +317,9 @@ export function createStreamer({ scene, getView }) {
       setAttr(geo, 'aRoad', r.road, 2);
       setAttr(geo, 'aCls', r.cls, 1);
       setAttr(geo, 'aFlags', r.flags, 1);
+      setAttr(geo, 'normal', r.normal, 3);
       geo.setIndex(new THREE.BufferAttribute(r.index, 1));
-      geo.computeVertexNormals();
+      setBounds(geo, tile.bounds.road);
       const mesh = new THREE.Mesh(geo, roadMat);
       mesh.receiveShadow = true;
       mesh.layers.set(DETAIL_LAYER);
@@ -337,7 +327,7 @@ export function createStreamer({ scene, getView }) {
       parts.road = mesh;
     }
     const {
-      trees, lights, lamps, signs, blocks, cupolas,
+      trees, lights, lamps, signs, cupolas,
     } = tile.props;
     const tree = instanceProps(PROP.TREE, trees, treeGeometry(), treeMat);
     const treeFar = instanceProps(PROP.TREE, trees, treeGeometryFar(), treeMat);
@@ -366,7 +356,8 @@ export function createStreamer({ scene, getView }) {
     group.userData.pools = lampPools(lamps);
     const sign = signMesh(signs, signAtlas.current);
     if (sign) group.add(sign);
-    const blocksMesh = staticPropMesh(blocks);
+    const blocksMesh = staticPropMesh(tile.blocks);
+    if (blocksMesh) setBounds(blocksMesh.geometry, tile.bounds.blocks);
     if (blocksMesh) group.add(blocksMesh);
     const roofs = cupolaMesh(cupolas);
     if (roofs) group.add(roofs);
@@ -500,7 +491,7 @@ export function createStreamer({ scene, getView }) {
         const models = mergeChildren(createLandmarks(city.manifest.landmarks));
         scene.add(models);
         this.landmarks = models;
-        for (const model of models.children) collision.add(model);
+        for (const model of models.children) collision.add(model, { accelerate: true });
       }
       if (city.manifest.bridges?.length) {
         scene.add(mergeChildren(createBridges(city.manifest.bridges)));

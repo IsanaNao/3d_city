@@ -3,6 +3,7 @@
 // step each frame; while a step is in flight it simply skips asking, so slow
 // frames never queue work up. Pose buffers are transferred, not copied, and
 // handed back for reuse.
+import { roadNearField, segmentsFromFlat } from '../shared/bank.js';
 import { CAR_STRIDE, PERSON_STRIDE, createStreets, roadSegmentBuffer, stepStreets, writeCarPoses, writePersonPoses } from './poses.js';
 
 let streets = null;
@@ -16,12 +17,16 @@ self.onmessage = async (event) => {
       const roads = await res.json();
       streets = createStreets(roads);
       const segments = roadSegmentBuffer(roads);
+      // The terrain's pavement paint needs every grid point's distance to a
+      // carriageway; it is measured here rather than on the main thread.
+      const nearRoad = msg.grid ? roadNearField(msg.grid, segmentsFromFlat(segments)) : null;
       self.postMessage({
         type: 'ready',
         cars: streets.sim ? streets.sim.cars.length : 0,
         people: streets.crowd ? streets.crowd.people.length : 0,
         segments,
-      }, [segments.buffer]);
+        nearRoad,
+      }, nearRoad ? [segments.buffer, nearRoad.buffer] : [segments.buffer]);
     } catch (error) {
       self.postMessage({ type: 'error', message: String(error) });
     }

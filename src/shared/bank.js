@@ -63,3 +63,38 @@ export function hardBankHash(segments) {
     return false;
   };
 }
+
+// For every grid point, the distance to the nearest segment less its half
+// width, written only within `pad` metres of a segment.
+export function distanceField(grid, segments, pad, field) {
+  const { originX, originZ, step, cols, rows } = grid;
+  for (const seg of segments) {
+    const reach = pad + (seg.width || 0);
+    const c0 = Math.max(0, Math.floor((Math.min(seg.ax, seg.bx) - reach - originX) / step));
+    const c1 = Math.min(cols - 1, Math.ceil((Math.max(seg.ax, seg.bx) + reach - originX) / step));
+    const r0 = Math.max(0, Math.floor((Math.min(seg.az, seg.bz) - reach - originZ) / step));
+    const r1 = Math.min(rows - 1, Math.ceil((Math.max(seg.az, seg.bz) + reach - originZ) / step));
+    for (let r = r0; r <= r1; r++) {
+      const z = originZ + r * step;
+      for (let c = c0; c <= c1; c++) {
+        const d = segDist(originX + c * step, z, seg.ax, seg.az, seg.bx, seg.bz) - (seg.width || 0);
+        const i = r * cols + c;
+        if (d < field[i]) field[i] = d;
+      }
+    }
+  }
+  return field;
+}
+
+// Distance from each grid point to the nearest carriageway centreline, out to
+// 22 m (40 beyond). The terrain paints pavement from it.
+export function roadNearField(grid, segments) {
+  return distanceField(grid, segments, 22, new Float32Array(grid.cols * grid.rows).fill(40));
+}
+
+// Segments from a flat ax az bx bz buffer.
+export function segmentsFromFlat(flat) {
+  const out = [];
+  for (let k = 0; k + 3 < flat.length; k += 4) out.push({ ax: flat[k], az: flat[k + 1], bx: flat[k + 2], bz: flat[k + 3] });
+  return out;
+}
