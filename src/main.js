@@ -1,7 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { sunVector, duskHaze } from './shared/sun.js';
+import { duskHaze, shanghaiClock, sunVector } from './shared/sun.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
 import { boatPose, createBoats, stepBoats } from './sim/crowd.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
@@ -14,6 +14,7 @@ import {
 } from './world/mirror.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
+import { showProblem } from './app/problem.js';
 import { createLayout } from './app/layout.js';
 import { createQualityGovernor } from './app/quality.js';
 import { warmShaders } from './app/warmup.js';
@@ -42,7 +43,7 @@ const trainsBox = document.querySelector('#trains');
 
 installSkyLight();
 const renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, powerPreference: 'high-performance' });
-const fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+let fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
 let idleDpr = fullDpr;
 renderer.setPixelRatio(idleDpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -126,7 +127,10 @@ const signAtlas = makeSignAtlas();
 const signsMat = signMaterial(signAtlas);
 let hour = Number(params.get('time') ?? 10.5);
 if (params.get('night') === '1' && !params.has('time')) hour = 21;
-let dayOfYear = 172;
+// Midsummer unless asked: long days for the slider. "Now" takes today's date
+// in Shanghai, so a winter evening is dark at the right time.
+let dayOfYear = Math.min(366, Math.max(1, Math.round(Number(params.get('day')) || 172)));
+let dateLabel = '';
 let trafficOn = params.get('traffic') !== '0';
 let trainsOn = params.get('trains') !== '0';
 trafficBox.checked = trafficOn;
@@ -167,14 +171,6 @@ function formatHour(value) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-function shanghaiNow() {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date());
-  const h = Number(parts.find((p) => p.type === 'hour').value);
-  const m = Number(parts.find((p) => p.type === 'minute').value);
-  return h + m / 60;
-}
 
 const _sun = new THREE.Vector3();
 let litHour = NaN;
@@ -200,7 +196,7 @@ function applyTime() {
   streets.setNight(night);
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
   if (trainMesh) trainMesh.windows.material.emissiveIntensity = night * 1.2;
-  clockEl.textContent = formatHour(hour);
+  clockEl.textContent = dateLabel + formatHour(hour);
 }
 
 // Per frame: the time-of-day state when the hour moved, then the shadow
@@ -375,8 +371,12 @@ async function boot() {
 // The frame loop picks up a new hour, so the shadow redraw is not lost.
 timeInput.addEventListener('input', () => { hour = Number(timeInput.value); });
 document.querySelector('#now').addEventListener('click', () => {
-  hour = shanghaiNow();
+  const now = shanghaiClock();
+  hour = now.hour;
+  dayOfYear = now.dayOfYear;
+  dateLabel = `${now.month}月${now.day}日 `;
   timeInput.value = String(hour);
+  litHour = NaN;
 });
 document.querySelector('#night').addEventListener('click', () => {
   hour = hour > 16 || hour < 6 ? 10.5 : 21;
@@ -385,11 +385,23 @@ document.querySelector('#night').addEventListener('click', () => {
 trafficBox.addEventListener('change', () => { trafficOn = trafficBox.checked; });
 trainsBox.addEventListener('change', () => { trainsOn = trainsBox.checked; });
 
-window.addEventListener('resize', () => {
+function onResize() {
+  // A collapsed frame (a hidden iframe, a minimised pop-up) has no height:
+  // keep the last view rather than an infinite aspect ratio.
+  if (!window.innerWidth || !window.innerHeight) return;
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  // Browser zoom and moving to another screen change the pixel ratio.
+  fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  idleDpr = Math.max(0.75, fullDpr * (quality?.settings.scale ?? 1));
   applyResolution();
-});
+}
+window.addEventListener('resize', onResize);
+// Dragging the window to a screen with another pixel ratio sends no resize.
+(function watchPixelRatio() {
+  window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+    .addEventListener('change', () => { onResize(); watchPixelRatio(); }, { once: true });
+}());
 renderer.domElement.addEventListener('pointerdown', (event) => { press = [event.clientX, event.clientY]; });
 renderer.domElement.addEventListener('pointerup', (event) => {
   if (!press) return;
@@ -413,6 +425,7 @@ let streamTimer = 0;
 applySun();
 boot().catch((error) => {
   console.error(error);
+  if (Array.isArray(error?.problem)) { showProblem(...error.problem); return; }
   gate.hidden = false;
   statsEl.textContent = error.message;
 });
@@ -450,7 +463,7 @@ renderer.setAnimationLoop(() => {
       const meshes = [boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake];
       for (let i = 0; i < boats.length; i++) {
         const pose = boatPose(boats[i], _pose);
-        const boatScale = 0.78 + (i % 5) * 0.11;
+        const boatScale = (0.78 + (i % 5) * 0.11) * pose.fade;
         // One matrix per boat, shared by its four parts.
         setVehicleMatrix(boatMesh.body, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
         for (let k = 1; k < meshes.length; k++) meshes[k].setMatrixAt(i, boatMesh.dummy.matrix);

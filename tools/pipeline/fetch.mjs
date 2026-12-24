@@ -24,6 +24,16 @@ function bboxString(bbox) {
   return `${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
 }
 
+// Overpass reports a query that ran out of time or memory with HTTP 200 and
+// whatever it had gathered so far; the error is only in `remark`. Taken as
+// success, that compiled a city with blocks of buildings silently missing.
+export function overpassProblem(json) {
+  if (!json || typeof json !== 'object' || !Array.isArray(json.elements)) return 'no elements in the answer';
+  const remark = typeof json.remark === 'string' ? json.remark : '';
+  if (/error|timed out|out of memory|abort/i.test(remark)) return remark.trim();
+  return null;
+}
+
 async function postOverpass(endpoint, query) {
   const res = await fetch(endpoint, {
     method: 'POST',
@@ -36,7 +46,10 @@ async function postOverpass(endpoint, query) {
     signal: AbortSignal.timeout(180000),
   });
   if (!res.ok) throw new Error(`${endpoint} returned ${res.status}`);
-  return res.json();
+  const json = await res.json();
+  const problem = overpassProblem(json);
+  if (problem) throw new Error(`${endpoint} gave an incomplete answer: ${problem}`);
+  return json;
 }
 
 async function overpass(query) {

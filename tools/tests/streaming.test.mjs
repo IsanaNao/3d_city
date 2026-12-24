@@ -9,7 +9,7 @@ import { boundsOf, buildTile, indexedNormals, stripBankDrape, tileContext, tileT
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
 import { pathFromFlat, samplePath } from '../../src/sim/path.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from '../../src/sim/trains.js';
-import { personPose, stepCrowd } from '../../src/sim/crowd.js';
+import { boatPose, createBoats, personPose, stepBoats, stepCrowd } from '../../src/sim/crowd.js';
 import { compileDataset } from '../pipeline/compile.mjs';
 import { BoxGeometry, BufferAttribute, BufferGeometry, CylinderGeometry } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -307,4 +307,23 @@ test('people turn back at the end of the pavement instead of jumping to its star
     last = now;
   }
   assert.ok(turned);
+});
+
+test('boats shrink away at the ends of the river instead of jumping between them', () => {
+  const centre = [];
+  for (let z = -1600; z <= 1600; z += 50) centre.push([300 + Math.sin(z / 400) * 40, z]);
+  for (const boats of [createBoats(2, centre), createBoats(2, null)]) {
+    const last = boats.map((b) => boatPose(b, {}));
+    for (let step = 0; step < 6000; step++) {
+      stepBoats(boats, 0.1);
+      boats.forEach((boat, i) => {
+        const pose = boatPose(boat, {});
+        assert.ok(pose.fade >= 0 && pose.fade <= 1);
+        const moved = Math.hypot(pose.x - last[i].x, pose.z - last[i].z);
+        // A wrap is a jump of the whole river; the boat is invisible on both sides of it.
+        if (moved > 5) assert.ok(pose.fade < 0.05 && last[i].fade < 0.05, `visible jump of ${moved.toFixed(0)} m`);
+        last[i] = pose;
+      });
+    }
+  }
 });

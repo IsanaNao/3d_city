@@ -12,10 +12,20 @@ export function smoothstep(e0, e1, x) {
   return t * t * (3 - 2 * t);
 }
 
-export function sunVector(hour, dayOfYear = 172, latDeg = 31.23) {
+// Minutes by which the sundial runs ahead of mean solar time.
+export function equationOfTime(dayOfYear) {
+  const b = (2 * Math.PI / 364) * (dayOfYear - 81);
+  return 9.87 * Math.sin(2 * b) - 7.53 * Math.cos(b) - 1.5 * Math.sin(b);
+}
+
+// Clock time is for the 120°E meridian; Shanghai lies 1.5° east of it, so its
+// sun runs about six minutes ahead, plus or minus a quarter of an hour over
+// the year from the equation of time.
+export function sunVector(hour, dayOfYear = 172, latDeg = 31.23, lonDeg = 121.47) {
   const lat = latDeg * DEG;
   const decl = 23.44 * DEG * Math.sin((2 * Math.PI / 365) * (dayOfYear - 81));
-  const ha = (hour - 12) * 15 * DEG;
+  const solar = hour + (lonDeg - 120) / 15 + equationOfTime(dayOfYear) / 60;
+  const ha = (solar - 12) * 15 * DEG;
   const sinAlt = Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(ha);
   const altitude = Math.asin(clamp(sinAlt, -1, 1));
   const cosAlt = Math.cos(altitude);
@@ -84,4 +94,18 @@ export function skyColors(altitude) {
   const horizon = mixRgb(mixRgb(nightHorizon, setHorizon, Math.min(1, sunset * 1.15)), dayHorizon, day);
   const sun = mixRgb(hexToRgb(0xffb15a), hexToRgb(0xfff4dd), day);
   return { zenith, horizon, sun, day, night: nightFactor(altitude), sunset };
+}
+
+// The time and date in Shanghai, whatever the visitor's own time zone.
+export function shanghaiClock(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const get = (type) => Number(parts.find((p) => p.type === type).value);
+  const year = get('year');
+  const month = get('month');
+  const day = get('day');
+  const dayOfYear = Math.round((Date.UTC(year, month - 1, day) - Date.UTC(year, 0, 0)) / 86400000);
+  return { hour: get('hour') + get('minute') / 60, dayOfYear, month, day };
 }

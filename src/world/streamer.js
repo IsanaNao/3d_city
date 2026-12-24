@@ -5,6 +5,7 @@ import {
 import { TILE, tileKey, tileOf } from '../shared/geo.js';
 import { KIND_NAME, PROP } from '../shared/kinds.js';
 import { decodeTerrain, sampleGrid } from '../shared/terrain.js';
+import { VERSION as TILE_VERSION } from '../shared/tileformat.js';
 import { buildTile, tileContext } from '../shared/tilebuild.js';
 import { createBuildingMaterial, createGroundMaterial, createRoadMaterial, createWaterMaterial } from './materials.js';
 import { lampPools, lampScene } from './lamplight.js';
@@ -129,12 +130,27 @@ function paintTerrain(sheet, roads) {
   return sheet;
 }
 
+// Tiles compiled by older code cannot be read. Every tile used to fail and
+// retry for ever behind a "loading failed, retrying" status; say once what
+// to do instead. Manifests from before the field was added hold version 3.
+export function checkTileVersion(manifest) {
+  const version = manifest.tileVersion ?? 3;
+  if (version === TILE_VERSION) return;
+  const error = new Error(`tile version ${version}, expected ${TILE_VERSION}`);
+  error.problem = [
+    '城市数据需要重新编译',
+    `这份数据是旧版代码编译的（瓦片格式 ${version}，现在的代码读取格式 ${TILE_VERSION}）。在项目目录运行 npm run compile，然后刷新页面。`,
+  ];
+  throw error;
+}
+
 export async function loadCity(area, base) {
   const root = `${base}tiles/${area}/`;
   const manifest = await fetch(`${root}manifest.json`).then((r) => {
     if (!r.ok) throw new Error(`没有找到 ${area} 的 manifest`);
     return r.json();
   });
+  checkTileVersion(manifest);
   // The ~15 MB road graph is fetched and parsed by the traffic worker.
   const [terrainBuf, rails] = await Promise.all([
     fetch(`${root}terrain.tile`).then((r) => r.arrayBuffer()),

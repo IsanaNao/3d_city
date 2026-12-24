@@ -6,7 +6,7 @@ import { findLandmarks, hiddenByLandmark } from '../../src/shared/landmarks.js';
 import { collectBridges } from './bridges.mjs';
 import { mulberry32 } from '../../src/shared/rng.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
-import { encodeTile } from '../../src/shared/tileformat.js';
+import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
 import { resolveArea } from './config.mjs';
 import { buildRoadGraph } from './graph.mjs';
 import {
@@ -1203,6 +1203,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     id: area.id,
     name: area.name,
     description: area.description || '',
+    tileVersion: TILE_VERSION,
     tileSize: TILE,
     origin: { lon: area.origin[0], lat: area.origin[1] },
     bbox: area.bbox,

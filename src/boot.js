@@ -3,6 +3,9 @@
 // downloading three.js. A start-up failure inside the viewer lands on the
 // same notice.
 import './style.css';
+import { showProblem } from './app/problem.js';
+
+export { showProblem };
 
 export function webgl2Available(doc = document) {
   try {
@@ -14,20 +17,6 @@ export function webgl2Available(doc = document) {
   } catch {
     return false;
   }
-}
-
-export function showProblem(title, detail, doc = document) {
-  const gate = doc.querySelector('#gate');
-  const box = doc.createElement('div');
-  const h2 = doc.createElement('h2');
-  h2.textContent = title;
-  const p = doc.createElement('p');
-  p.textContent = detail;
-  box.append(h2, p);
-  gate.replaceChildren(box);
-  gate.hidden = false;
-  const stats = doc.querySelector('#stats');
-  if (stats) stats.textContent = title;
 }
 
 const NO_WEBGL = [
