@@ -318,3 +318,32 @@ export function polylineLength(points) {
   }
   return length;
 }
+
+// Pavement, lamps and trees ask about the same junctions many times.
+// Only inspect cells overlapping the search radius, then test exact distance.
+export function pointProximity(points) {
+  const size = 24;
+  const cell = (x) => Math.floor(x / size);
+  const buckets = new Map();
+  for (const point of points) {
+    const key = `${cell(point[0])},${cell(point[1])}`;
+    let list = buckets.get(key);
+    if (!list) buckets.set(key, list = []);
+    list.push(point);
+  }
+  return (x, z, radius) => {
+    const limit = radius * radius;
+    const xmax = cell(x + radius);
+    const zmax = cell(z + radius);
+    for (let i = cell(x - radius); i <= xmax; i++) {
+      for (let j = cell(z - radius); j <= zmax; j++) {
+        const list = buckets.get(`${i},${j}`);
+        if (!list) continue;
+        for (const p of list) {
+          if ((p[0] - x) ** 2 + (p[1] - z) ** 2 < limit) return true;
+        }
+      }
+    }
+    return false;
+  };
+}

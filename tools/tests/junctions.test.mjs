@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeProjection } from '../../src/shared/geo.js';
+import { pointProximity } from '../pipeline/geom.mjs';
 import { compileDataset } from '../pipeline/compile.mjs';
 
 const origin = [121.5, 31.24];
@@ -74,4 +75,20 @@ test('a sub-metre way with distinct node IDs is not a closed ring', () => {
   const { edges } = compile([street(1, [[0, 0, 1], [0.6, 0, 2]])]);
   assert.equal(edges.length, 1);
   assert.notEqual(edges[0].a, edges[0].b);
+});
+
+test('indexed junction distances match the full scan across cell boundaries', () => {
+  const points = [[-48, 0], [-24.1, 24.2], [-0.1, -0.1], [24, 23.9], [24.5, 23.5]];
+  const near = pointProximity(points);
+  assert.equal(near(-60, 0, 12), false, 'exact radius is excluded');
+  assert.equal(near(-59.999, 0, 12), true);
+  assert.equal(pointProximity([])(0, 0, 12), false);
+  for (const r of [3.5, 7, 9, 12, 30]) {
+    for (let x = -65; x <= 50; x += 2) {
+      for (let z = -32; z <= 60; z += 3) {
+        const expected = points.some(([a, b]) => (a - x) ** 2 + (b - z) ** 2 < r * r);
+        assert.equal(near(x, z, r), expected);
+      }
+    }
+  }
 });

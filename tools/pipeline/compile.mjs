@@ -11,7 +11,7 @@ import { AREAS, rawRecord, resolveArea, sameBbox } from './config.mjs';
 import { buildRoadGraph, roadJunctions } from './graph.mjs';
 import {
   centroid, clipPolygon, clipPolyline, ensureWinding, finalizeRing, offsetSides,
-  pointInPoly, polygonArea, polylineLength, resamplePolyline, ringBBox,
+  pointInPoly, pointProximity, polygonArea, polylineLength, resamplePolyline, ringBBox,
 } from './geom.mjs';
 import { liftAlong, parseCity } from './osm.mjs';
 
@@ -582,14 +582,12 @@ function junctionPoints(roads) {
   return [...count.entries()].filter(([, n]) => n >= 2).map(([key]) => at.get(key));
 }
 
-function placeProps(buildings, roads, land, sampleHeight, signals = []) {
+function placeProps(buildings, roads, land, sampleHeight, nearJunction, signals = []) {
   const props = [];
   let trees = 0;
   let lamps = 0;
   const waters = land.filter((f) => f.kind === LAND.WATER).map((f) => f.rings[0]);
   const blocked = (x, z) => waters.some((ring) => pointInPoly(x, z, ring));
-  const junctions = junctionPoints(roads);
-  const nearJunction = (x, z, rad) => junctions.some((j) => (j[0] - x) ** 2 + (j[1] - z) ** 2 < rad * rad);
   const shells = [];
   for (const building of buildings) {
     const ring = building.rings?.[0];
@@ -1107,7 +1105,8 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   }
   const keptBuildings = parsed.buildings.filter((building) => !hiddenByLandmark(building, landmarks));
   const bridges = collectBridges(elements, proj, sampleDeck);
-  const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, parsed.signals);
+  const nearJunction = pointProximity(junctionPoints(draped));
+  const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, nearJunction, parsed.signals);
 
   const buckets = createBuckets();
   for (const building of keptBuildings) {
@@ -1136,14 +1135,12 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       buckets.get(tx, tz).land.push({ kind: feature.kind, rings });
     }
   }
-  const junctions = junctionPoints(draped);
   const awayFromJunction = (points, ys) => {
-    const near = (p) => junctions.some((j) => (j[0] - p[0]) ** 2 + (j[1] - p[1]) ** 2 < 12 * 12);
     const parts = [];
     let cp = [];
     let cy = [];
     for (let i = 0; i < points.length; i++) {
-      if (near(points[i])) {
+      if (nearJunction(points[i][0], points[i][1], 12)) {
         if (cp.length >= 2) parts.push({ points: cp, y: cy });
         cp = [];
         cy = [];
