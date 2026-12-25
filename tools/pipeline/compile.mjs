@@ -8,7 +8,7 @@ import { mulberry32 } from '../../src/shared/rng.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
 import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
 import { AREAS, rawRecord, resolveArea, sameBbox } from './config.mjs';
-import { buildRoadGraph } from './graph.mjs';
+import { buildRoadGraph, roadJunctions } from './graph.mjs';
 import {
   centroid, clipPolygon, clipPolyline, ensureWinding, finalizeRing, offsetSides,
   pointInPoly, polygonArea, polylineLength, resamplePolyline, ringBBox,
@@ -1057,11 +1057,12 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   const roofs = parsed.buildings.filter((b) => b.roofColor != null).length;
   console.log(`OSM colour or material on ${tagged} of ${parsed.buildings.length} buildings, roof:colour on ${roofs}`);
 
+  const isJunction = roadJunctions(parsed.roads);
   const draped = [];
   for (const road of parsed.roads) {
     for (const part of clipPolyline(road.points, areaRect)) {
-      const points = resamplePolyline(part, 16);
-      if (points.length < 2 || polylineLength(points) < 4) continue;
+      const points = resamplePolyline(part, 16, road.drive ? isJunction : null);
+      if (points.length < 2 || polylineLength(points) < (road.drive ? 0.5 : 4)) continue;
       const lifts = liftAlong(road, points);
       const sampled = points.map(([x, z], i) => sampleDeck(x, z) + 0.22 + lifts[i]);
       const y = road.bridge || road.ribbon ? sampled : relaxStreetGrade(points, sampled);
@@ -1070,7 +1071,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   }
   flattenTerrainUnderRoads(carved, draped);
 
-  const graph = buildRoadGraph(draped, parsed.signals);
+  const graph = buildRoadGraph(draped, parsed.signals, isJunction);
   const railPieces = [];
   for (const rail of parsed.rails) {
     for (const part of clipPolyline(rail.points, areaRect)) {

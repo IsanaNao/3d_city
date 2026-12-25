@@ -197,8 +197,8 @@ export function clipSegment(a, b, rect) {
   }
   if (t1 - t0 < 1e-5) return null;
   return [
-    [a[0] + dx * t0, a[1] + dz * t0],
-    [a[0] + dx * t1, a[1] + dz * t1],
+    t0 === 0 ? a.slice() : [a[0] + dx * t0, a[1] + dz * t0],
+    t1 === 1 ? b.slice() : [a[0] + dx * t1, a[1] + dz * t1],
   ];
 }
 
@@ -223,9 +223,10 @@ export function clipPolyline(points, rect) {
   return parts;
 }
 
-export function resamplePolyline(points, step) {
+export function resamplePolyline(points, step, keep = null) {
   if (points.length < 2) return points.map((p) => p.slice());
   const out = [points[0].slice()];
+  let anchor = 0;
   let acc = 0;
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i];
@@ -241,10 +242,20 @@ export function resamplePolyline(points, step) {
       acc = 0;
     }
     acc += seg - travelled;
+    if (keep && (i === points.length - 2 || keep(b))) {
+      // Snap the last regular sample to an exact junction or endpoint.
+      // Never replace an earlier junction, even on a very short connector.
+      if (out.length - 1 > anchor && acc <= 0.3) out[out.length - 1] = b.slice();
+      else out.push(b.slice());
+      anchor = out.length - 1;
+      acc = 0;
+    }
   }
-  const end = points[points.length - 1];
-  const last = out[out.length - 1];
-  if (Math.hypot(end[0] - last[0], end[1] - last[1]) > 0.3) out.push(end.slice());
+  if (!keep) {
+    const end = points.at(-1);
+    const last = out.at(-1);
+    if (Math.hypot(end[0] - last[0], end[1] - last[1]) > 0.3) out.push(end.slice());
+  }
   return out;
 }
 
