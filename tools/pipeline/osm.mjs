@@ -27,19 +27,23 @@ const CLASS = {
   secondary_link: ROAD.LINK, tertiary_link: ROAD.LINK,
 };
 
-function elementLine(el, proj) {
+function elementLine(el, proj, drive = false) {
   const geom = el.geometry;
   if (!geom || geom.length < 2) return null;
   const points = [];
-  for (const g of geom) {
+  for (const [i, g] of geom.entries()) {
     if (!Number.isFinite(g?.lon) || !Number.isFinite(g?.lat)) continue;
     const [x, z] = proj.project(g.lon, g.lat);
     const prev = points[points.length - 1];
     if (prev && Math.hypot(x - prev[0], z - prev[1]) < 0.08) continue;
-    points.push([x, z]);
+    // Keep the node ID with its coordinates through reversal and clipping.
+    const id = drive ? el.nodes?.[i] : null;
+    points.push(id != null ? [x, z, id] : [x, z]);
   }
   if (points.length < 2) return null;
-  const closed = Math.hypot(points[0][0] - points.at(-1)[0], points[0][1] - points.at(-1)[1]) < 0.7;
+  const closed = points[0][2] != null && points.at(-1)[2] != null
+    ? points[0][2] === points.at(-1)[2]
+    : (!drive || points.length > 2) && Math.hypot(points[0][0] - points.at(-1)[0], points[0][1] - points.at(-1)[1]) < 0.7;
   if (closed) points.pop();
   return { points, closed: closed && points.length >= 3 };
 }
@@ -430,10 +434,11 @@ export function parseCity(elements, proj, sampleHeight) {
     }
     if (el.type === 'way' && tags.highway) {
       const highway = tags.highway;
-      const line = elementLine(el, proj);
+      const drive = DRIVE.test(highway);
+      const line = elementLine(el, proj, drive);
       if (!line || line.points.length < 2) continue;
       const points = line.closed ? [...line.points, line.points[0].slice()] : line.points;
-      if (DRIVE.test(highway) && tags.tunnel !== 'yes' && tags.tunnel !== 'culvert') {
+      if (drive && tags.tunnel !== 'yes' && tags.tunnel !== 'culvert') {
         let oneway = tags.oneway === 'yes' || tags.oneway === '1' || tags.junction === 'roundabout';
         if ((highway === 'motorway' || highway === 'motorway_link') && tags.oneway !== 'no') oneway = true;
         let ordered = points;
