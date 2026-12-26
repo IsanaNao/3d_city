@@ -20,10 +20,12 @@ function pointAlongFromEnd(points, ys, dist) {
   return null;
 }
 
-function crosswalk(points, ys, width) {
-  if (polylineLength(points) < 16) return null;
-  const far = pointAlongFromEnd(points, ys, 14);
-  const near = pointAlongFromEnd(points, ys, 6);
+// A zebra across a road, depth metres deep, starting setback metres back
+// from the junction at the end of points.
+function crosswalk(points, ys, width, setback, depth = 5) {
+  if (polylineLength(points) < setback + depth + 2) return null;
+  const far = pointAlongFromEnd(points, ys, setback + depth);
+  const near = pointAlongFromEnd(points, ys, setback);
   if (!far || !near) return null;
   return {
     points: [[far.x, far.z], [near.x, near.z]],
@@ -32,6 +34,51 @@ function crosswalk(points, ys, width) {
     cls: ROAD.CROSSWALK,
     flags: 0,
   };
+}
+
+const MAJOR = new Set([ROAD.PRIMARY, ROAD.SECONDARY, ROAD.TERTIARY]);
+const NO_ZEBRA = new Set([ROAD.MOTORWAY, ROAD.LINK, ROAD.SERVICE]);
+
+// Zebras go on the arms of signalled junctions and of major crossings, and across the mouth of a side
+// street where it meets a bigger road. Driveways, service roads and the joins
+// in a street that merely continues get none. Each zebra sits just outside the
+// widest road it meets, not at a fixed distance inside it.
+// onRoad(x, z, y, road), when given, says whether a point lies on a carriageway
+// other than road; a zebra then steps back until it clears the far carriageway
+// of a split boulevard as well.
+function junctionCrosswalks(nodes, arms, onRoad = null) {
+  const out = [];
+  arms.forEach((list, id) => {
+    if (list.length < 3) return;
+    const node = nodes[id];
+    const roads = list.map((arm) => arm.piece.road);
+    const majors = roads.filter((road) => MAJOR.has(road.cls)).length;
+    const minor = Math.max(...roads.map((road) => road.cls ?? ROAD.RESIDENTIAL));
+    for (const arm of list) {
+      const road = arm.piece.road;
+      if (NO_ZEBRA.has(road.cls)) continue;
+      // Two major roads crossing (three or more major arms) are signalled in
+      // practice even where OSM has no signal node.
+      const crossing = node.signal || majors >= 3;
+      if (!crossing && !(majors >= 2 && road.cls === minor && !MAJOR.has(road.cls))) continue;
+      let cross = 0;
+      for (const other of roads) if (other !== road) cross = Math.max(cross, other.width / 2);
+      const setback = Math.min(30, cross + 1.5);
+      const points = arm.atEnd ? arm.piece.points : arm.piece.points.slice().reverse();
+      const ys = arm.atEnd ? arm.piece.y : arm.piece.y.slice().reverse();
+      const width = Math.min(road.width, 46);
+      let mark = crosswalk(points, ys, width, setback);
+      for (let back = setback; mark && onRoad && back <= 40; back += 2) {
+        mark = crosswalk(points, ys, width, back);
+        if (!mark) break;
+        const blocked = mark.points.some(([x, z], k) => onRoad(x, z, mark.y[k], road));
+        if (!blocked) break;
+        if (back + 2 > 40) mark = null;
+      }
+      if (mark) out.push(mark);
+    }
+  });
+  return out;
 }
 
 // A crossing at the same x,z need not connect (e.g. a viaduct).
@@ -54,7 +101,7 @@ export function roadJunctions(roads) {
   return (p) => shared.has(nodeKey(p));
 }
 
-export function buildRoadGraph(roads, signals, isSplit = roadJunctions(roads)) {
+export function buildRoadGraph(roads, signals, isSplit = roadJunctions(roads), onRoad = null) {
   const drive = roads.filter((road) => road.drive && road.points.length >= 2);
   const nodes = [];
   const index = new Map();
@@ -99,7 +146,12 @@ export function buildRoadGraph(roads, signals, isSplit = roadJunctions(roads)) {
   }
 
   const edges = [];
-  const crosswalks = [];
+  const arms = new Map();
+  const arm = (id, piece, atEnd) => {
+    let list = arms.get(id);
+    if (!list) arms.set(id, list = []);
+    list.push({ piece, atEnd });
+  };
   for (const piece of pieces) {
     const length = polylineLength(piece.points);
     // Short pieces are kept: OSM splits a street at every junction, and the
@@ -128,12 +180,10 @@ export function buildRoadGraph(roads, signals, isSplit = roadJunctions(roads)) {
       for (let i = 0; i < laneB.length; i++) flatB.push(laneB[i][0], backY[i] ?? backY.at(-1), laneB[i][1]);
       edges.push({ a: b, b: a, speed: piece.road.speed, cls: piece.road.cls, points: flatB });
     }
-    const end = piece.points.at(-1);
-    const junction = isSplit(end) || nodes[b]?.signal;
-    if (junction && length >= 4 && piece.road.cls !== ROAD.MOTORWAY && piece.road.cls !== ROAD.LINK) {
-      const mark = crosswalk(piece.points, piece.y, Math.min(piece.road.width, 46));
-      if (mark) crosswalks.push(mark);
+    if (a !== b) {
+      arm(a, piece, false);
+      arm(b, piece, true);
     }
   }
-  return { nodes, edges, crosswalks };
+  return { nodes, edges, crosswalks: junctionCrosswalks(nodes, arms, onRoad) };
 }

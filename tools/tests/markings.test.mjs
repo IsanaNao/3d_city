@@ -36,8 +36,14 @@ test('one-way, two-way and Bund markings survive tile clipping and decoding', ()
     way(2, { highway: 'secondary', lanes: '4' }, -45),
     way(3, { name: '中山东一路', lanes: '3', oneway: 'yes' }, 50),
   ];
-  const [lon, lat] = proj.unproject(140, -45);
-  elements.push({ type: 'node', id: 4, lon, lat, tags: { highway: 'traffic_signals' } });
+  // A signalled crossing on the secondary road gets zebras on its arms.
+  const at = (x, z) => {
+    const [lon, lat] = proj.unproject(x, z);
+    return { lon, lat };
+  };
+  elements[1].geometry = [at(-140, -45), at(60, -45), at(140, -45)];
+  elements.push({ type: 'way', id: 5, tags: { highway: 'secondary', lanes: '4' }, geometry: [at(60, -75), at(60, -45), at(60, -15)] });
+  elements.push({ type: 'node', id: 4, ...at(60, -45), tags: { highway: 'traffic_signals' } });
   const area = {
     id: 'test', name: 'test', origin, terrainStep: 40,
     bbox: { south: 31.235, west: 121.494, north: 31.245, east: 121.506 },
@@ -76,4 +82,37 @@ test('legacy flags still reach road attributes unchanged', () => {
     const tile = encodeTile({ tx: 0, tz: 0, roads: { verts, indices: [0, 1, 2] } });
     assert.deepEqual([...roadArrays(decodeTile(tile).roads).flags], [flag, flag, flag]);
   }
+});
+
+test('zebras sit outside the road they cross, and driveways get none', () => {
+  const road = (points, cls, width, extra = {}) => ({
+    points, y: points.map(() => 0), width, cls, drive: true, oneway: false, lanes: 2, speed: 10, ...extra,
+  });
+  // A 30 m wide primary, crossed by a secondary at a signal, joined by a
+  // residential street and a service driveway without one.
+  const graph = buildRoadGraph([
+    road([[-200, 0], [0, 0], [100, 0], [150, 0], [200, 0]], ROAD.PRIMARY, 30),
+    road([[0, -100], [0, 0], [0, 100]], ROAD.SECONDARY, 12),
+    road([[100, 0], [100, 80]], ROAD.RESIDENTIAL, 7),
+    road([[150, 0], [150, 60]], ROAD.SERVICE, 5),
+  ], [{ x: 0, z: 0 }]);
+  const near = graph.crosswalks.map((m) => m.points[1]);
+  // Four arms at the signal, one across the side street, none at the driveway.
+  assert.equal(graph.crosswalks.length, 5);
+  for (const [x, z] of near.filter(([x]) => Math.abs(x) < 50)) {
+    const d = Math.hypot(x, z);
+    assert.ok(Math.abs(z) > 15 || Math.abs(x) > 5, 'a zebra on the secondary clears the primary');
+    assert.ok(d < 31, 'and stays near the junction');
+  }
+  assert.ok(near.some(([x, z]) => x === 100 && z > 4), 'the side street is crossed at its mouth');
+  assert.ok(!near.some(([x]) => x === 150), 'no zebra across a driveway');
+});
+
+test('two major roads crossing get zebras without a signal node', () => {
+  const road = (points, cls) => ({ points, y: points.map(() => 0), width: 12, cls, drive: true, oneway: false, lanes: 2, speed: 10 });
+  const graph = buildRoadGraph([
+    road([[-100, 0], [0, 0], [100, 0]], ROAD.PRIMARY),
+    road([[0, -100], [0, 0], [0, 100]], ROAD.SECONDARY),
+  ], []);
+  assert.equal(graph.crosswalks.length, 4);
 });

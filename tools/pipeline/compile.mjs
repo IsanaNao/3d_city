@@ -729,9 +729,13 @@ function stitchLines(items) {
   return lines;
 }
 
-function junctionPoints(roads) {
+// Ends that meet, and every vertex two roads share. OSM often runs a street
+// on through a T-junction, so the side road's end is the only end there; the
+// shared node still marks the crossing.
+function junctionPoints(roads, isJunction = null) {
   const count = new Map();
   const at = new Map();
+  const shared = [];
   for (const road of roads) {
     if (!road.drive) continue;
     for (const end of [road.points[0], road.points.at(-1)]) {
@@ -739,8 +743,76 @@ function junctionPoints(roads) {
       count.set(key, (count.get(key) || 0) + 1);
       at.set(key, end);
     }
+    if (isJunction) for (const p of road.points) if (isJunction(p)) shared.push(p);
   }
-  return [...count.entries()].filter(([, n]) => n >= 2).map(([key]) => at.get(key));
+  return [...count.entries()].filter(([, n]) => n >= 2).map(([key]) => at.get(key)).concat(shared);
+}
+
+// The surface carriageways, for asking whether a pavement would lie on one.
+// Shanghai's OSM draws each direction of a boulevard, and its service roads,
+// as separate ways a few metres apart; a pavement laid beside one of them
+// would otherwise cover the next.
+export function carriagewayIndex(roads) {
+  const size = 24;
+  const cell = (v) => Math.floor(v / size);
+  const buckets = new Map();
+  let reach = 0;
+  for (const road of roads) {
+    if (!road.drive || road.bridge) continue;
+    const half = road.width / 2;
+    reach = Math.max(reach, half);
+    for (let i = 1; i < road.points.length; i++) {
+      const a = road.points[i - 1];
+      const b = road.points[i];
+      const seg = { road, a, b, half, ya: road.y[i - 1], yb: road.y[i] };
+      for (let x = cell(Math.min(a[0], b[0])); x <= cell(Math.max(a[0], b[0])); x++) {
+        for (let z = cell(Math.min(a[1], b[1])); z <= cell(Math.max(a[1], b[1])); z++) {
+          const key = `${x},${z}`;
+          let list = buckets.get(key);
+          if (!list) buckets.set(key, list = []);
+          list.push(seg);
+        }
+      }
+    }
+  }
+  // True when x,z lies within pad metres of the edge of a carriageway other
+  // than self, at about height y.
+  return (x, z, y, self, pad) => {
+    const r = reach + pad;
+    for (let i = cell(x - r); i <= cell(x + r); i++) {
+      for (let j = cell(z - r); j <= cell(z + r); j++) {
+        for (const s of buckets.get(`${i},${j}`) || []) {
+          if (s.road === self) continue;
+          const dx = s.b[0] - s.a[0];
+          const dz = s.b[1] - s.a[1];
+          const t = Math.max(0, Math.min(1, ((x - s.a[0]) * dx + (z - s.a[1]) * dz) / (dx * dx + dz * dz || 1)));
+          if (Math.abs(s.ya + (s.yb - s.ya) * t - y) > 3) continue;
+          if (Math.hypot(x - s.a[0] - dx * t, z - s.a[1] - dz * t) < s.half + pad) return true;
+        }
+      }
+    }
+    return false;
+  };
+}
+
+// Even samples along a line, with heights carried along. Samples that are
+// not original vertices are marked, so a straight run can drop them again.
+function densify(points, ys, step) {
+  const outP = [points[0]];
+  const outY = [ys[0]];
+  const extra = [false];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
+    for (let k = 1; k <= n; k++) {
+      const t = k / n;
+      outP.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      outY.push(ys[i - 1] + (ys[i] - ys[i - 1]) * t);
+      extra.push(k < n);
+    }
+  }
+  return { points: outP, ys: outY, extra };
 }
 
 // The shopping streets among the named pedestrian ways (Nanjing Road, the
@@ -1369,7 +1441,8 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   }
   flattenTerrainUnderRoads(carved, draped, hydro?.underWater);
 
-  const graph = buildRoadGraph(draped, parsed.signals, isJunction);
+  const onCarriageway = carriagewayIndex(draped);
+  const graph = buildRoadGraph(draped, parsed.signals, isJunction, (x, z, y, road) => onCarriageway(x, z, y, road, 0));
   const railPieces = [];
   // The metro in the core runs underground. Drawing its tunnels on the
   // surface laid black track (blue-lit at night) across streets and roofs and
@@ -1410,7 +1483,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   const keptBuildings = parsed.buildings.filter((building) => !hiddenByLandmark(building, landmarks));
   const bridges = collectBridges(elements, proj, sampleDeck);
   const shopStreets = collectShopStreets(elements, proj);
-  const nearJunction = pointProximity(junctionPoints(draped));
+  const nearJunction = pointProximity(junctionPoints(draped, isJunction));
   const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, nearJunction, parsed.signals, rails, shopStreets);
 
   const buckets = createBuckets();
@@ -1440,21 +1513,31 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       buckets.get(tx, tz).land.push({ kind: feature.kind, rings, level: feature.level });
     }
   }
-  const awayFromJunction = (points, ys) => {
+  // A pavement stops short of junctions and of any other carriageway: the
+  // other direction of a split boulevard, a service road or a side street.
+  const clearPavement = (road, sw) => ({ points, ys, extra }) => {
     const parts = [];
     let cp = [];
     let cy = [];
+    const flush = () => {
+      if (cp.length >= 2 && polylineLength(cp) >= 3) parts.push({ points: cp, y: cy });
+      cp = [];
+      cy = [];
+    };
     for (let i = 0; i < points.length; i++) {
-      if (nearJunction(points[i][0], points[i][1], 12)) {
-        if (cp.length >= 2) parts.push({ points: cp, y: cy });
-        cp = [];
-        cy = [];
-      } else {
-        cp.push(points[i]);
-        cy.push(ys[i]);
+      const [x, z] = points[i];
+      if (nearJunction(x, z, 12) || onCarriageway(x, z, ys[i], road, sw / 2 - 0.3)) {
+        flush();
+        continue;
       }
+      // Keep the run's first and last samples and the original vertices.
+      const last = i + 1 >= points.length || nearJunction(points[i + 1][0], points[i + 1][1], 12)
+        || onCarriageway(points[i + 1][0], points[i + 1][1], ys[i + 1], road, sw / 2 - 0.3);
+      if (cp.length && extra[i] && !last) continue;
+      cp.push(points[i]);
+      cy.push(ys[i]);
     }
-    if (cp.length >= 2) parts.push({ points: cp, y: cy });
+    flush();
     return parts;
   };
   for (const road of draped) {
@@ -1477,8 +1560,9 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       const offset = road.width / 2 + sw / 2;
       const raised = road.y.map((y) => y + 0.16);
       const { left, right } = offsetSides(road.points, offset);
+      const clear = clearPavement(road, sw);
       for (const center of [left, right]) {
-        for (const part of awayFromJunction(center, raised)) {
+        for (const part of clear(densify(center, raised, 3))) {
           appendStrip(buckets, part.points, part.y, sw / 2, ROAD.SIDEWALK, 0, areaRect);
         }
       }

@@ -146,9 +146,11 @@ export function laneCount(width) {
 export function sidewalkWidthFor(highway, bridge, name = '') {
   if (bridge) return 0;
   if (String(highway).includes('motorway') || highway === 'trunk' || highway === 'trunk_link') return 0;
+  // Slip roads run inside the junction, between the corners' own pavements.
+  if (/_link$/.test(highway)) return 0;
   if (/世纪大道|陆家嘴环路|中山东/.test(name)) return 7.2;
   if (highway === 'service' || highway === 'living_street') return 2.4;
-  if (highway === 'primary' || highway === 'secondary' || highway === 'primary_link') return 4.4;
+  if (highway === 'primary' || highway === 'secondary') return 4.4;
   return 3.5;
 }
 
