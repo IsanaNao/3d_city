@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { cityUniforms } from '../materials.js';
+import { cityUniforms, mirrorAlpha } from '../materials.js';
 
 // Materials and mesh helpers shared by the landmark builders.
 
@@ -38,9 +38,10 @@ export function glassMaterial(hex) {
         float warmth = 0.75 + 0.5 * fract(roomHash * 7.1);
         totalEmissiveRadiance += vec3(1.0, 0.84, 0.6) * pane * on * warmth * uNight * 0.42;
         totalEmissiveRadiance += vec3(0.5, 0.6, 0.75) * pane * uNight * 0.03;
-      `);
+      `)
+      .replace('#include <opaque_fragment>', mirrorAlpha('band * 0.85'));
   };
-  mat.customProgramCacheKey = () => `lm-glass3-${hex}`;
+  mat.customProgramCacheKey = () => `lm-glass4-${hex}`;
   return mat;
 }
 

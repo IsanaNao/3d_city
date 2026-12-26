@@ -78,7 +78,7 @@ if (params.get('photo') !== '0') {
 }
 
 const env = new Environment(scene, renderer);
-const post = createPost(renderer, scene, camera, { ao: params.get('ao') !== '0' });
+const post = createPost(renderer, scene, camera, { ao: params.get('ao') !== '0', reflect: params.get('ssr') !== '0', reflectDebug: params.get('ssr') === 'debug' });
 const lampLight = new LampLight(renderer);
 // Same plane count as the mirror's, so both draw with the same programs.
 renderer.clippingPlanes = VIEW_CLIP;
