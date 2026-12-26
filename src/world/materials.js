@@ -405,10 +405,15 @@ const FACADE_MAIN = /* glsl */`
     if (usePhoto) {
       // Shift only by whole photo cells. Arbitrary scale or fractional
       // shifts detach the glass mask from the rooms lit behind it.
+      // Each two-floor band is cut into runs of two to four bays, and every
+      // run reads its own part of the photo, so the same blinds and stains do
+      // not come round again every photo width along the wall.
       float band = floor(fyAll * 0.5);
       float flip = step(0.5, hash12(vec2(band, seed + 2.0)));
-      float slide = floor(hash12(vec2(band + 3.0, seed)) * pgrid.x);
-      vec2 cell = vec2(mix(u, -u, flip) + slide, fyAll + floor(fract(sf * 3.7) * pgrid.y));
+      float run = floor(u / (2.0 + floor(hash12(vec2(band, seed + 5.0)) * 3.0)));
+      float slide = floor(hash12(vec2(band + 3.0 + run * 7.13, seed)) * pgrid.x);
+      float lift = floor(hash12(vec2(run + 11.0, band + seed * 0.37)) * pgrid.y);
+      vec2 cell = vec2(mix(u, -u, flip) + slide, fyAll + floor(fract(sf * 3.7) * pgrid.y) + lift);
       vec2 puv = (cell + pgrid.zw) * vec2(1.0, -1.0) / pgrid.xy;
       // Choose mip levels from the continuous grid, not the band offsets.
       vec2 uvScale = vec2(1.0 - 2.0 * flip, -1.0) / pgrid.xy;
@@ -522,6 +527,12 @@ const FACADE_MAIN = /* glsl */`
       pc *= 0.78 + 0.44 * hash12(vec2(floor(fyAll), seed));
       diffuseColor.rgb = pc * gGrime;
       glassTint = mix(pc, glassTint, 0.25);
+      // Rooms differ behind the same photo: a little darker or lighter, and
+      // about one in five with a pale blind let down part of the way.
+      glassTint *= 0.85 + 0.3 * hash12(room + 89.0);
+      float drop = hash12(room + 93.0);
+      float blind = step(0.8, hash12(room + 91.0)) * step(1.0 - (0.25 + 0.6 * drop), fy) * (1.0 - far);
+      glassTint = mix(glassTint, vec3(0.5, 0.48, 0.44) * (0.8 + 0.3 * drop), blind * 0.7);
     }
     diffuseColor.rgb = mix(diffuseColor.rgb, frameCol, inWin * frame);
     diffuseColor.rgb = mix(diffuseColor.rgb, glassTint, pane);
