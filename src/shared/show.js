@@ -3,7 +3,17 @@
 // produces the same colour, chase phase and crossfade. `pearl=<name>` pins
 // one scheme for screenshots.
 
-// The first seven are plain colours; the last four are moving patterns
+// Only the visual movement uses elapsed seconds. The scene clock can stay
+// pinned for photos without also stopping traffic, water or the light show.
+// Wrap before sending a float to the GPU. Each shader repeats at integer
+// multiples of this cycle, including during a crossfade between two schemes.
+export const SHOW_SECONDS = 24;
+export function advanceShow(cycle, seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return cycle;
+  return (cycle + Math.min(seconds, 0.25) / SHOW_SECONDS) % 1;
+}
+
+// The first six are solid colours, followed by a rainbow; the last four are moving patterns
 // (drifting gradient, rising wave, turning stripes, the two balls alternating).
 export const PEARL_SCHEMES = ['red', 'magenta', 'blue', 'purple', 'gold', 'green', 'rainbow', 'gradient', 'wave', 'spin', 'alternate'];
 
