@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { encodeTerrain } from '../../src/shared/terrain.js';
 import { rawRecord, resolveArea, sameBbox } from './config.mjs';
-import { makeGrid, readTerrarium, sampleTerrarium, tileRange } from './dem.mjs';
+import { gridLayout, makeGrid, readTerrarium, sampleTerrarium, tileRange } from './dem.mjs';
 
 const OVERPASS = [
   'https://overpass.openstreetmap.fr/api/interpreter',
@@ -24,20 +24,23 @@ const QUERIES = {
 // connection or a 429/5xx used to throw away the whole download (and, for
 // Terrarium, fall back to the much coarser Open-Meteo grid). A failed
 // request is tried again after a pause; a 4xx other than 429 is not.
-export async function fetchRetry(url, options = {}, { tries = 3, pause = 1500, timeout = 30000 } = {}) {
+export async function fetchRetry(url, options = {}, {
+  tries = 3, pause = 1500, timeout = 30000, read = (res) => res,
+} = {}) {
   let last = null;
   for (let attempt = 1; attempt <= tries; attempt++) {
-    let res = null;
+    let retryable = true;
     try {
-      res = await fetch(url, { ...options, signal: AbortSignal.timeout(timeout) });
+      const res = await fetch(url, { ...options, signal: AbortSignal.timeout(timeout) });
+      // Headers can arrive before a connection drops or the body times out.
+      if (res.ok) return await read(res);
+      retryable = res.status === 429 || res.status >= 500;
+      await res.body?.cancel();
+      last = new Error(`${String(url).split('?')[0]} returned ${res.status}`);
     } catch (error) {
       last = error;
     }
-    if (res?.ok) return res;
-    if (res) {
-      last = new Error(`${String(url).split('?')[0]} returned ${res.status}`);
-      if (res.status !== 429 && res.status < 500) throw last;
-    }
+    if (!retryable) throw last;
     if (attempt < tries) await new Promise((resolve) => setTimeout(resolve, pause * attempt));
   }
   throw last;
@@ -98,6 +101,11 @@ export async function overpass(query, { rounds = 2, pause = 20000 } = {}) {
   throw last;
 }
 
+function writeJson(file, data) {
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(data));
+  fs.renameSync(`${file}.tmp`, file);
+}
+
 const partPath = (area, name) => path.join(area.rawDir, `osm-${name}.part.json`);
 
 // Each query's answer is kept until the whole download is done, so a run
@@ -113,7 +121,8 @@ async function fetchOsm(area, resume) {
     if (resume && fs.existsSync(part)) {
       try {
         json = JSON.parse(fs.readFileSync(part, 'utf8'));
-        console.log(`query ${name}: kept from the interrupted download`);
+        if (overpassProblem(json)) json = null;
+        else console.log(`query ${name}: kept from the interrupted download`);
       } catch {
         json = null;
       }
@@ -123,8 +132,7 @@ async function fetchOsm(area, resume) {
       json = await overpass(query);
       // Written whole or not at all: a run stopped mid-write leaves no
       // half file for the next run to choke on.
-      fs.writeFileSync(`${part}.tmp`, JSON.stringify(json));
-      fs.renameSync(`${part}.tmp`, part);
+      writeJson(part, json);
     }
     let added = 0;
     for (const el of json.elements || []) {
@@ -146,8 +154,9 @@ async function fetchTerrarium(area) {
   for (let x = range.x0; x <= range.x1; x++) {
     for (let y = range.y0; y <= range.y1; y++) {
       const url = `${TERRARIUM}/${range.z}/${x}/${y}.png`;
-      const res = await fetchRetry(url, { headers: { 'User-Agent': USER_AGENT } });
-      const png = readTerrarium(Buffer.from(await res.arrayBuffer()));
+      const png = await fetchRetry(url, { headers: { 'User-Agent': USER_AGENT } }, {
+        read: async (res) => readTerrarium(Buffer.from(await res.arrayBuffer())),
+      });
       tiles.set(`${x}_${y}`, png);
     }
   }
@@ -159,28 +168,31 @@ async function fetchTerrarium(area) {
 async function fetchOpenMeteo(area) {
   console.log('falling back to Open-Meteo elevation');
   const coarse = { ...area, terrainStep: Math.max(area.terrainStep, 30) };
-  const projPoints = [];
-  const grid = makeGrid(coarse, () => null);
-  // makeGrid with a null sampler fills 4m. Sample for real in batches instead.
-  const { originX, originZ, step, cols, rows } = grid;
-  const { makeProjection } = await import('../../src/shared/geo.js');
-  const proj = makeProjection(area.origin[0], area.origin[1]);
-  const coords = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const [lon, lat] = proj.unproject(originX + c * step, originZ + r * step);
-      coords.push([lat, lon]);
+  // Generate at most one batch of coordinates, without constructing
+  // a dummy elevation grid or retaining the whole area's coordinate pairs.
+  const { proj, originX, originZ, step, cols, rows } = gridLayout(coarse);
+  const heights = new Float32Array(cols * rows);
+  for (let i = 0; i < heights.length; i += 80) {
+    const latitudes = [];
+    const longitudes = [];
+    const end = Math.min(i + 80, heights.length);
+    for (let j = i; j < end; j++) {
+      const [lon, lat] = proj.unproject(originX + (j % cols) * step, originZ + Math.floor(j / cols) * step);
+      latitudes.push(lat);
+      longitudes.push(lon);
     }
-  }
-  const heights = new Float32Array(coords.length);
-  for (let i = 0; i < coords.length; i += 80) {
-    const batch = coords.slice(i, i + 80);
-    const url = `https://api.open-meteo.com/v1/elevation?latitude=${batch.map((p) => p[0]).join(',')}&longitude=${batch.map((p) => p[1]).join(',')}`;
-    const res = await fetchRetry(url, { headers: { 'User-Agent': USER_AGENT } });
-    const json = await res.json();
-    const values = json.elevation || [];
-    for (let k = 0; k < batch.length; k++) heights[i + k] = values[k] ?? 4;
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const url = `https://api.open-meteo.com/v1/elevation?latitude=${latitudes.join(',')}&longitude=${longitudes.join(',')}`;
+    const values = await fetchRetry(url, { headers: { 'User-Agent': USER_AGENT } }, {
+      read: async (res) => {
+        const { elevation } = await res.json();
+        if (!Array.isArray(elevation) || elevation.length !== end - i || !elevation.every(Number.isFinite)) {
+          throw new Error(`Open-Meteo: incomplete elevation batch at sample ${i}`);
+        }
+        return elevation;
+      },
+    });
+    heights.set(values, i);
+    if (end < heights.length) await new Promise((resolve) => setTimeout(resolve, 200));
   }
   let min = Infinity;
   let max = -Infinity;
@@ -188,7 +200,6 @@ async function fetchOpenMeteo(area) {
     if (h < min) min = h;
     if (h > max) max = h;
   }
-  void projPoints;
   return {
     grid: { originX, originZ, step, cols, rows, heights, valid: heights.length, total: heights.length, min, max },
     source: 'Open-Meteo elevation (Copernicus DEM)',
@@ -226,7 +237,7 @@ export async function fetchArea(area) {
   }
   // Until every file is written the raw data belongs to no box: a download
   // that fails half-way must not leave the old box's record over new data.
-  fs.writeFileSync(path.join(area.rawDir, 'area.json'), JSON.stringify({ pending: true, bbox: area.bbox }));
+  writeJson(path.join(area.rawDir, 'area.json'), { pending: true, bbox: area.bbox });
   console.log(`fetch ${area.id}  ${area.bbox.south},${area.bbox.west} .. ${area.bbox.north},${area.bbox.east}`);
   const osm = await fetchOsm(area, resume);
   fs.writeFileSync(osmPath, JSON.stringify({ elements: osm.elements }));
@@ -243,7 +254,7 @@ export async function fetchArea(area) {
     valid: dem.grid.valid,
   }, null, 2));
   console.log(`elevation ${dem.grid.min.toFixed(1)}..${dem.grid.max.toFixed(1)} m from ${dem.source}`);
-  fs.writeFileSync(path.join(area.rawDir, 'area.json'), JSON.stringify({ bbox: area.bbox }, null, 2));
+  writeJson(path.join(area.rawDir, 'area.json'), { bbox: area.bbox });
   for (const name of Object.keys(QUERIES)) fs.rmSync(partPath(area, name), { force: true });
 }
 

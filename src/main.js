@@ -1,7 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { duskHaze, shanghaiClock, sunVector } from './shared/sun.js';
+import { duskHaze, formatHour, shanghaiClock, sunVector } from './shared/sun.js';
 import { advanceShow } from './shared/show.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
 import { BUND_CROWD, CENTRED_CROWD, boatPose, createBoats, inBundFrame, stepBoats } from './sim/crowd.js';
@@ -180,13 +180,6 @@ let running = false;
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let press = null;
-
-function formatHour(value) {
-  const h = Math.floor(value) % 24;
-  const m = Math.floor((value % 1) * 60);
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-}
-
 
 const _sun = new THREE.Vector3();
 let litHour = NaN;
@@ -417,7 +410,7 @@ let clockCheck = 0;
 function readClock() {
   const now = shanghaiClock();
   // A whole minute at a time: the shadows are redrawn when the hour changes.
-  hour = Math.floor(now.hour * 60) / 60;
+  hour = now.hour;
   if (now.dayOfYear !== dayOfYear) litHour = NaN;
   dayOfYear = now.dayOfYear;
   dateLabel = `${now.month}月${now.day}日 `;

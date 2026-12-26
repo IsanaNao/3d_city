@@ -24,7 +24,7 @@ export function prepareGraph(data) {
     const n = path.pts.length;
     const head1 = n > 1 ? headingOf(path.pts[n - 1].x - path.pts[n - 2].x, path.pts[n - 1].z - path.pts[n - 2].z) : head0;
     return { ...edge, path, head0, head1, length: path.length };
-  }).filter((edge) => edge.length > 0.5);
+  }).filter((edge) => edge.length >= 0.5);
   const out = Array.from({ length: (data.nodes || []).length }, () => []);
   edges.forEach((edge, index) => {
     if (out[edge.a]) out[edge.a].push(index);
@@ -103,23 +103,23 @@ function spawn(sim, rng) {
   };
 }
 
-// A car that reaches a dead end leaves the area and comes back in at one
-// of its entries, behind any car still near the start, rather than
-// appearing in the middle of a street, possibly in full view.
-function reenter(sim, rng) {
-  const entries = sim.graph.entries || [];
-  for (let attempt = 0; attempt < 4 && entries.length; attempt++) {
-    const index = entries[Math.floor(rng() * entries.length)];
-    const edge = sim.graph.edges[index];
-    const first = sim.buckets?.get(index)?.[0];
-    if (first && first.dist < 12) continue;
-    // Claimed for the rest of this step, so a second car reaching a dead
-    // end in the same step does not come in on top of this one.
-    if (sim.claimed?.has(index)) continue;
-    sim.claimed?.add(index);
-    return { edge: index, dist: 0, speed: edge.speed * 0.6, rate: 0.78 + rng() * 0.35, stopping: false };
+// A single pass serves the queue in arrival order. Never choose the same
+// entrance twice in a step or spawn mid-street when all entries are busy.
+function admitWaiting(sim) {
+  const { entries, edges } = sim.graph;
+  const start = Math.floor(sim.rng() * entries.length);
+  const queue = sim.waiting.values();
+  for (let i = 0; i < entries.length && sim.waiting.size; i++) {
+    const index = entries[(start + i) % entries.length];
+    const first = sim.buckets.get(index)?.[0];
+    if (first?.edge === index && first.dist < 12) continue;
+    const car = queue.next().value;
+    sim.waiting.delete(car);
+    car.edge = index;
+    car.dist = 0;
+    car.speed = edges[index].speed * 0.6;
+    car.rate = 0.78 + sim.rng() * 0.35;
   }
-  return { ...spawn(sim, rng), stopping: false };
 }
 
 export function createSim(graph, { count = 80, seed = 1 } = {}) {
@@ -127,7 +127,7 @@ export function createSim(graph, { count = 80, seed = 1 } = {}) {
   const cars = [];
   const n = Math.max(0, Math.min(count, graph.edges.length ? count : 0));
   for (let i = 0; i < n; i++) cars.push(spawn({ graph, rng }, rng));
-  return { graph, cars, rng, time: 0 };
+  return { graph, cars, rng, time: 0, waiting: new Set(), buckets: new Map(), active: [] };
 }
 
 const STOP_BACK = 6.5; // stop line, metres before the junction node
@@ -138,15 +138,18 @@ export function stepSim(sim, dt) {
   sim.time += dt;
   // Each car only needs the car just ahead on its edge. Sorting per edge once
   // and linking neighbours keeps the step linear in the number of cars.
-  const buckets = sim.buckets || (sim.buckets = new Map());
-  (sim.claimed || (sim.claimed = new Set())).clear();
-  for (const list of buckets.values()) list.length = 0;
+  // Keep the arrays for reuse, but only clear and visit occupied edges.
+  const { buckets, active } = sim;
+  for (const list of active) list.length = 0;
+  active.length = 0;
   for (const car of sim.cars) {
+    if (car.edge < 0) continue;
     let list = buckets.get(car.edge);
     if (!list) buckets.set(car.edge, list = []);
+    if (!list.length) active.push(list);
     list.push(car);
   }
-  for (const list of buckets.values()) {
+  for (const list of active) {
     if (list.length > 1) list.sort((a, b) => a.dist - b.dist);
     for (let i = 0; i < list.length; i++) list[i].ahead = list[i + 1] || null;
   }
@@ -179,11 +182,8 @@ export function stepSim(sim, dt) {
     car.want = want;
   }
   for (const car of sim.cars) {
-    const edge = sim.graph.edges[car.edge];
-    if (!edge) {
-      Object.assign(car, spawn(sim, sim.rng), { stopping: false });
-      continue;
-    }
+    let edge = sim.graph.edges[car.edge];
+    if (!edge) continue;
     const want = car.want ?? 0;
     const accel = want >= car.speed ? 7 : 14;
     if (car.speed < want) car.speed = Math.min(want, car.speed + accel * dt);
@@ -197,19 +197,26 @@ export function stepSim(sim, dt) {
       car.speed = Math.min(car.speed, step / dt);
     }
     car.dist += step;
-    if (car.dist >= edge.length) {
+    // Several half-metre connectors can fit inside a single step.
+    while (car.dist >= edge.length) {
       const next = pickNext(sim, edge);
-      if (next == null) {
-        Object.assign(car, reenter(sim, sim.rng));
-        continue;
-      }
-      car.dist = Math.max(0, car.dist - edge.length);
-      car.edge = next;
       car.stopping = false;
-      const nextEdge = sim.graph.edges[next];
-      if (car.dist > nextEdge.length) car.dist = 0;
+      if (next == null) {
+        if (sim.graph.entries.length) {
+          car.edge = -1; // carPose returns null until admitted
+          sim.waiting.add(car);
+        } else {
+          // A closed network with no inflow has no entry to wait for.
+          Object.assign(car, spawn(sim, sim.rng));
+        }
+        break;
+      }
+      car.dist -= edge.length;
+      car.edge = next;
+      edge = sim.graph.edges[next];
     }
   }
+  if (sim.waiting.size) admitWaiting(sim);
 }
 
 export function carPose(sim, car) {

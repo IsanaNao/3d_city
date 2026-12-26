@@ -81,7 +81,7 @@ function fillVoids(heights, cols, rows) {
   for (let i = 0; i < heights.length; i++) if (!Number.isFinite(heights[i])) heights[i] = 4;
 }
 
-export function makeGrid(area, sampleLonLat) {
+export function gridLayout(area) {
   const proj = makeProjection(area.origin[0], area.origin[1]);
   const bounds = boundsFromBbox(proj, area.bbox);
   const step = area.terrainStep || 16;
@@ -89,6 +89,11 @@ export function makeGrid(area, sampleLonLat) {
   const originZ = Math.floor(bounds.minZ / step) * step - step;
   const cols = Math.ceil((bounds.maxX + step - originX) / step) + 1;
   const rows = Math.ceil((bounds.maxZ + step - originZ) / step) + 1;
+  return { proj, originX, originZ, step, cols, rows };
+}
+
+export function makeGrid(area, sampleLonLat) {
+  const { proj, originX, originZ, step, cols, rows } = gridLayout(area);
   const heights = new Float32Array(cols * rows);
   let valid = 0;
   for (let r = 0; r < rows; r++) {

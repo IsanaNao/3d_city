@@ -5,7 +5,7 @@ import { TILE, makeProjection, tileOf } from '../../src/shared/geo.js';
 import { KIND, ROOF } from '../../src/shared/kinds.js';
 import { buildBuildingGeometry } from '../../src/shared/meshbuild.js';
 import { classifyKind, defaultHeight, materialColour, parseColour, parseMetres, resolveVertical, roofColour, wallColor } from '../../src/shared/heights.js';
-import { blueHour, daylight, duskHaze, nightFactor, shanghaiClock, sunVector } from '../../src/shared/sun.js';
+import { blueHour, daylight, duskHaze, formatHour, nightFactor, shanghaiClock, sunVector } from '../../src/shared/sun.js';
 import { NAMED_TOWERS } from '../../src/shared/towers.js';
 import { CROWN_RGB, PEARL_SCHEMES, pearlShow, SCHEME_RGB } from '../../src/shared/show.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
@@ -386,4 +386,15 @@ test('a low building that shares a tower name keeps its own look', () => {
   const annexe = buildBuildingGeometry([part(box(0, 0, 30, 20), 0, 23, { name: '招商银行上海大厦北塔', color: 0xcccccc })]);
   assert.ok(annexe.wall[2] < 2, 'no named night style below 60 m');
   assert.equal(annexe.color[0].toFixed(3), (0xcc / 255).toFixed(3));
+});
+
+test('the Shanghai clock displays every minute of the day without rounding backwards', () => {
+  for (let h = 0; h < 24; h++) {
+    for (let m = 0; m < 60; m++) {
+      const expected = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+      assert.equal(formatHour(h + m / 60), expected);
+    }
+  }
+  assert.equal(formatHour(24), '00:00');
+  assert.equal(formatHour(23.999), '23:59');
 });
