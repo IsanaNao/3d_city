@@ -126,6 +126,8 @@ varying vec3 vWall;
 ${WORLD_VERT_PARS}
 float gRough, gMetal;
 vec3 gEmissive = vec3(0.0);
+// how much of this pixel is mirror glass, for the screen-space reflection pass
+float gMirror = 0.0;
 vec3 gGlint = vec3(0.0);
 uniform sampler2DArray uWallAlb;
 uniform sampler2DArray uWallNor;
@@ -523,6 +525,7 @@ const FACADE_MAIN = /* glsl */`
     }
     diffuseColor.rgb = mix(diffuseColor.rgb, frameCol, inWin * frame);
     diffuseColor.rgb = mix(diffuseColor.rgb, glassTint, pane);
+    gMirror = pane * (glassy ? 0.9 : kind > 5.5 ? 0.25 : 0.45);
     float slat = smoothstep(0.35, 0.5, fract(pm.y / 0.32)) * (1.0 - far);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.32, 0.34) * (0.72 + 0.28 * slat), louvre);
     if (tallOffice > 0.5 && !usePhoto) {
@@ -727,6 +730,12 @@ const FACADE_MAIN = /* glsl */`
 }
 `;
 
+// Glass leaves its mirror share in alpha for the screen-space reflection pass
+// (src/world/post.js): 1 = none, 0.5 = all glass. The pass puts alpha back to 1.
+export function mirrorAlpha(share) {
+  return `#include <opaque_fragment>\ngl_FragColor.a = 1.0 - 0.5 * clamp(${share}, 0.0, 1.0);`;
+}
+
 function patchFacade(shader) {
   Object.assign(shader.uniforms, cityUniforms, photoUniforms);
   shader.vertexShader = shader.vertexShader
@@ -757,7 +766,8 @@ function patchFacade(shader) {
     .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gEmissive;')
     .replace('#include <normal_fragment_maps>', PHOTO_NORMAL)
     // the direct diffuse light is zero in shadow: it tells whether the sun reaches this pane
-    .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular += gGlint * smoothstep(0.0, 0.002, dot(reflectedLight.directDiffuse, vec3(0.333)));');
+    .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular += gGlint * smoothstep(0.0, 0.002, dot(reflectedLight.directDiffuse, vec3(0.333)));')
+    .replace('#include <opaque_fragment>', mirrorAlpha('gMirror'));
 }
 
 export function createBuildingMaterial() {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { cityUniforms } from '../materials.js';
+import { cityUniforms, mirrorAlpha } from '../materials.js';
 import { add, beaconMat, concrete, dark, extrudeUp, glassMaterial, tag } from './common.js';
 
 // Lujiazui and North Bund towers: Shanghai Tower, SWFC, Jin Mao, White Magnolia.
@@ -90,9 +90,10 @@ shanghaiGlass.onBeforeCompile = (shader) => {
         lights += vec3(0.56, 0.81, 1.0) * (0.15 * lobby + (0.15 + 0.42 * crest) * reveal);
         totalEmissiveRadiance += lights * uNight * (1.0 - recess);
       }
-    `);
+    `)
+    .replace('#include <opaque_fragment>', mirrorAlpha('(1.0 - steel) * (1.0 - recess) * 0.95'));
 };
-shanghaiGlass.customProgramCacheKey = () => 'lm-shanghai-skin-2';
+shanghaiGlass.customProgramCacheKey = () => 'lm-shanghai-skin-3';
 const glassSilver = glassMaterial(0xb7c3ce);
 glassBlue.side = THREE.DoubleSide;
 glassSilver.side = THREE.DoubleSide;
@@ -148,9 +149,10 @@ swfcGlass.onBeforeCompile = (shader) => {
       float bridge = 1.0 - smoothstep(2.2, 3.6, abs(vSwfcL.y - 478.0));
       vec3 accent = vec3(0.055, 0.27, 0.64) * (0.38 + 0.62 * wash) * (0.12 + fins);
       totalEmissiveRadiance += uNight * cut * (accent + vec3(0.45, 0.65, 0.86) * bridge);
-    `);
+    `)
+    .replace('#include <opaque_fragment>', mirrorAlpha('1.0 - max(grid.x, grid.y)'));
 };
-swfcGlass.customProgramCacheKey = () => 'lm-swfc-glass-7';
+swfcGlass.customProgramCacheKey = () => 'lm-swfc-glass-8';
 // White Magnolia Plaza (Sinar Mas Centre, SOM 2017): a square plan with
 // rounded corners whose four faces bow outward, banded floor by floor with the
 // perforated metal light shelves SOM used for daylighting. Near the top the
