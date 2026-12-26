@@ -78,7 +78,8 @@ class ReflectEffect extends Effect {
         float fres = 0.35 + 0.65 * pow(1.0 - cosv, 3.0);
         // rays back towards the eye leave the picture at once
         float away = 1.0 - smoothstep(-0.1, 0.35, R.z);
-        if (away <= 0.0) return;
+        // faint glass is not worth a march
+        if (away * fres * mirror < 0.06) return;
 
         float dist = length(P);
         float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -86,7 +87,7 @@ class ReflectEffect extends Effect {
         float t = max(1.5, dist * 0.004) * (0.6 + 0.8 * jitter);
         float maxT = uMaxDist;
         vec2 hitUv = vec2(-1.0);
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < 22; i++) {
           if (t > maxT) break;
           vec3 Q = P + R * t;
           if (Q.z > -0.1) break;
@@ -101,7 +102,7 @@ class ReflectEffect extends Effect {
             if (behind > 0.0 && behind < thick) {
               // refine between the last miss and this hit
               float lo = tPrev, hi = t;
-              for (int j = 0; j < 5; j++) {
+              for (int j = 0; j < 4; j++) {
                 float m = 0.5 * (lo + hi);
                 vec3 M = P + R * m;
                 vec4 mc = uProj * vec4(M, 1.0);
@@ -116,8 +117,8 @@ class ReflectEffect extends Effect {
             }
           }
           tPrev = t;
-          t *= 1.17;
-          t += 0.5;
+          t *= 1.3;
+          t += 0.6;
         }
         if (hitUv.x < 0.0) return;
         if (uDebug > 0.5) { outputColor = vec4(texture2D(inputBuffer, hitUv).rgb, 1.0); return; }
