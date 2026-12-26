@@ -64,8 +64,10 @@ export function syncPearlShow(hour, pin) {
   pearlBand.emissive.setRGB(mix(0), mix(1), mix(2));
   beaconMat.emissive.setRGB(mix(0), mix(1), mix(2));
   const crown = CROWN_RGB[show.scheme];
-  shanghaiCrownMat.emissive.setRGB(crown[0], crown[1], crown[2]);
-  swfcEdgeMat.emissive.setRGB(0.72 + rgb[0] * 0.22, 0.88, 1);
+  const nextCrown = CROWN_RGB[show.next];
+  const blend = (i) => crown[i] * (1 - show.fade) + nextCrown[i] * show.fade;
+  shanghaiCrownMat.emissive.setRGB(blend(0), blend(1), blend(2));
+  swfcEdgeMat.emissive.setRGB(0.72 + mix(0) * 0.22, 0.88, 1);
 }
 
 export function syncLandmarkNight(night) {

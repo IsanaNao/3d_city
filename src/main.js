@@ -2,6 +2,7 @@ import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { duskHaze, shanghaiClock, sunVector } from './shared/sun.js';
+import { advanceShow } from './shared/show.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
 import { BUND_CROWD, CENTRED_CROWD, boatPose, createBoats, inBundFrame, stepBoats } from './sim/crowd.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
@@ -121,7 +122,19 @@ beyond.receiveShadow = true;
 scene.add(beyond);
 let waterLevel = 0;
 const skyPreset = params.get('sky') || '';
-const pearlPin = params.get('pearl') || '';
+const showScheme = document.querySelector('#show-scheme');
+showScheme.value = params.get('pearl') || '';
+if (!showScheme.value) showScheme.value = '';
+showScheme.addEventListener('change', () => syncPearlShow(hour, showScheme.value));
+const showBox = document.querySelector('#light-show');
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let showOverride = params.get('show');
+function setShowPreference() {
+  showBox.checked = showOverride === '1' || (showOverride !== '0' && !reducedMotion.matches);
+}
+setShowPreference();
+reducedMotion.addEventListener('change', setShowPreference);
+showBox.addEventListener('change', () => { showOverride = showBox.checked ? '1' : '0'; });
 const hazeFog = new THREE.Color(0.86, 0.78, 0.74);
 
 const signAtlas = makeSignAtlas();
@@ -188,7 +201,7 @@ function applyTime() {
   const haze = duskHaze(env.elevation, skyPreset);
   cityUniforms.uHaze.value = haze;
   if (haze > 0) env.fogColor.lerp(hazeFog, haze * 0.6);
-  syncPearlShow(hour, pearlPin);
+  syncPearlShow(hour, showScheme.value);
   cityUniforms.uSkyGain.value = 1 / env.exposure;
   const night = env.night;
   if (streamer.headMat) streamer.headMat.emissiveIntensity = night * 4;
@@ -315,6 +328,9 @@ async function boot() {
     throw error;
   }
   const city = await loadCity(areaId, base);
+  if (city.manifest.landmarks?.some(({ id }) => id === 'pearl' || id === 'shanghai')) {
+    document.querySelector('#show-option').hidden = false;
+  }
   subtitle.textContent = city.manifest.name;
   document.title = `${city.manifest.name} · 上海三维`;
   credit.innerHTML = `${city.manifest.attribution.osm}<br>${city.manifest.attribution.dem}<br>照片纹理 Poly Haven · ambientCG (CC0)<br>做法来自 <a href="https://github.com/jeantimex/tokyo">jeantimex/tokyo</a>`;
@@ -489,6 +505,9 @@ renderer.setAnimationLoop(() => {
   const frameDt = clock.getDelta();
   const dt = Math.min(0.05, frameDt);
   cityUniforms.uTime.value += dt;
+  if (running && env.night > 0 && showBox.checked && !document.hidden) {
+    cityUniforms.uShowCycle.value = advanceShow(cityUniforms.uShowCycle.value, frameDt);
+  }
   if (followClock && (clockCheck += frameDt) > 20) {
     clockCheck = 0;
     readClock();

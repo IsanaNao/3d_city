@@ -20,6 +20,7 @@ export const cityUniforms = {
   uShowNext: { value: 0 },
   uShowFade: { value: 0 },
   uShowPhase: { value: 0 },
+  uShowCycle: { value: 0 },
   uNightBlue: { value: 0.35 },
   uLampOn: { value: 0 },
   uLampMap: { value: null },

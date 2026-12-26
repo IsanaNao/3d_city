@@ -29,6 +29,23 @@
       </div>
       <label class="check"><input id="traffic" type="checkbox" checked /> 路面交通</label>
       <label class="check"><input id="trains" type="checkbox" checked /> 地铁 / 列车</label>
+      <div id="show-option" hidden>
+        <label><input id="light-show" type="checkbox" /> 夜景灯光动画</label>
+        <select id="show-scheme" aria-label="地标灯光配色">
+          <option value="">随时刻</option>
+          <option value="wave">上升波纹</option>
+          <option value="gradient">渐变</option>
+          <option value="spin">旋转条纹</option>
+          <option value="alternate">双球交替</option>
+          <option value="rainbow">彩虹</option>
+          <option value="red">红色</option>
+          <option value="magenta">品红</option>
+          <option value="blue">蓝色</option>
+          <option value="purple">紫色</option>
+          <option value="gold">金色</option>
+          <option value="green">绿色</option>
+        </select>
+      </div>
       <div class="presets" id="presets"></div>
       <p id="stats">正在准备城市…</p>
       </div>
