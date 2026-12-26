@@ -22,18 +22,13 @@ export function createClusters(scene) {
   const blocks = new Map();
   const half = (BLOCK * TILE) / 2;
 
-  function showTile(group, on) {
-    const parts = group.userData.parts;
-    for (const kind of KINDS) if (parts[kind]) parts[kind].visible = on;
-  }
-
   function dropMerged(block) {
     for (const mesh of Object.values(block.meshes)) {
       scene.remove(mesh);
       mesh.geometry.dispose();
     }
     block.meshes = {};
-    block.merged = new Set();
+    block.merged.clear();
   }
 
   function rebuild(block) {
@@ -41,7 +36,8 @@ export function createClusters(scene) {
     const tiles = [...block.tiles];
     for (const kind of KINDS) {
       const sources = tiles.map((g) => g.userData.parts[kind]).filter(Boolean);
-      if (!sources.length) continue;
+      // A single source already costs one draw. Keep its original buffers.
+      if (sources.length < 2) continue;
       const geo = mergeGeometries(sources.map((m) => m.geometry), false);
       if (!geo) continue;
       geo.computeBoundingSphere();
@@ -52,17 +48,22 @@ export function createClusters(scene) {
       mesh.layers.mask = first.layers.mask;
       mesh.matrixAutoUpdate = false;
       mesh.userData.cluster = block.key;
+      for (const source of sources) block.merged.add(source);
       block.meshes[kind] = mesh;
       scene.add(mesh);
     }
-    block.merged = new Set(tiles);
     block.dirty = false;
   }
 
   function apply(block) {
     const merged = block.far;
     for (const mesh of Object.values(block.meshes)) mesh.visible = merged;
-    for (const group of block.tiles) showTile(group, !(merged && block.merged.has(group)));
+    for (const group of block.tiles) {
+      const parts = group.userData.parts;
+      for (const kind of KINDS) {
+        if (parts[kind]) parts[kind].visible = !(merged && block.merged.has(parts[kind]));
+      }
+    }
   }
 
   return {
@@ -78,18 +79,21 @@ export function createClusters(scene) {
       }
       block.tiles.add(group);
       block.dirty = true;
+      // New sources stay visible until included in the next merge.
       group.userData.block = block;
-      apply(block);
     },
     remove(group) {
       const block = group.userData.block;
       if (!block) return;
       block.tiles.delete(group);
       block.dirty = true;
-      if (!block.tiles.size) {
+      // Never retain an unloaded tile in a cached or budget-delayed merge.
+      // Show the surviving sources until the next rebuild.
+      if (KINDS.some((kind) => block.merged.has(group.userData.parts[kind]))) {
         dropMerged(block);
-        blocks.delete(block.key);
+        apply(block);
       }
+      if (!block.tiles.size) blocks.delete(block.key);
     },
     update(eye) {
       let budget = BUDGET;
@@ -99,7 +103,7 @@ export function createClusters(scene) {
         const far = Math.hypot(dx, dz, Math.max(0, eye.y)) > NEAR;
         let changed = far !== block.far;
         block.far = far;
-        if (far && block.dirty && budget > 0) {
+        if (far && block.dirty && block.tiles.size > 1 && budget > 0) {
           rebuild(block);
           budget -= 1;
           changed = true;

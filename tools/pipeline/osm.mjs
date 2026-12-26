@@ -1,4 +1,4 @@
-import { BFLAG, KIND, LAND, ROAD, ROOF } from '../../src/shared/kinds.js';
+import { BFLAG, LAND, ROAD, ROOF } from '../../src/shared/kinds.js';
 import { classifyKind, parseMetres, resolveVertical, roofColour, wallColor } from '../../src/shared/heights.js';
 import { hashString } from '../../src/shared/rng.js';
 import {
@@ -27,19 +27,23 @@ const CLASS = {
   secondary_link: ROAD.LINK, tertiary_link: ROAD.LINK,
 };
 
-function elementLine(el, proj) {
+function elementLine(el, proj, drive = false) {
   const geom = el.geometry;
   if (!geom || geom.length < 2) return null;
   const points = [];
-  for (const g of geom) {
-    if (g.lon == null || g.lat == null) continue;
+  for (const [i, g] of geom.entries()) {
+    if (!Number.isFinite(g?.lon) || !Number.isFinite(g?.lat)) continue;
     const [x, z] = proj.project(g.lon, g.lat);
     const prev = points[points.length - 1];
     if (prev && Math.hypot(x - prev[0], z - prev[1]) < 0.08) continue;
-    points.push([x, z]);
+    // Keep the node ID with its coordinates through reversal and clipping.
+    const id = drive ? el.nodes?.[i] : null;
+    points.push(id != null ? [x, z, id] : [x, z]);
   }
   if (points.length < 2) return null;
-  const closed = Math.hypot(points[0][0] - points.at(-1)[0], points[0][1] - points.at(-1)[1]) < 0.7;
+  const closed = points[0][2] != null && points.at(-1)[2] != null
+    ? points[0][2] === points.at(-1)[2]
+    : (!drive || points.length > 2) && Math.hypot(points[0][0] - points.at(-1)[0], points[0][1] - points.at(-1)[1]) < 0.7;
   if (closed) points.pop();
   return { points, closed: closed && points.length >= 3 };
 }
@@ -94,6 +98,8 @@ function relationPolys(el, proj) {
   }));
 }
 
+const BUND_BOULEVARD = /中山东[一二]路/;
+
 export function carriageWidth(tags, highway) {
   const name = tags.name || '';
   const lanes = Number.parseFloat(tags.lanes);
@@ -101,19 +107,19 @@ export function carriageWidth(tags, highway) {
   // Century Avenue is a 100 m boulevard. Each OSM carriageway is one direction;
   // a bare lane count understates the bus lanes and the shoulder.
   if (/世纪大道/.test(name)) {
-    const n = lanes >= 1 && lanes <= 10 ? lanes : 4;
+    const n = lanes >= 1 && lanes <= 12 ? lanes : 4;
     return Math.max(tagged > 3 ? tagged : 0, n * 3.6 + 3);
   }
   // OSM keeps one 3-lane direction. The surface road between the Bund fronts
   // and the flood wall is a ten-lane boulevard with a narrow median.
-  if (/中山东[一二]路/.test(name)) return 10 * 3.35 + 1.5;
+  if (BUND_BOULEVARD.test(name)) return 10 * 3.35 + 1.5;
   const elevated = tags.bridge === 'yes' || tags.bridge === 'viaduct' || Number(tags.layer) > 0;
   if (elevated && (highway === 'trunk' || highway === 'motorway' || highway === 'trunk_link')) {
-    const n = lanes >= 1 && lanes <= 8 ? lanes : 2;
+    const n = lanes >= 1 && lanes <= 12 ? lanes : 2;
     return Math.max(tagged > 3 && tagged < 48 ? tagged : 0, n * 3.6 + 2.2);
   }
   if (tagged > 3 && tagged < 48) return tagged;
-  if (lanes >= 1 && lanes <= 10) return lanes * 3.35 + 0.5;
+  if (lanes >= 1 && lanes <= 12) return lanes * 3.35 + 0.5;
   return WIDTH[highway] || 6.5;
 }
 
@@ -375,7 +381,7 @@ export function parseCity(elements, proj, sampleHeight) {
 
   for (const el of elements) {
     if (!el || el.type === 'node') {
-      if (el?.type === 'node' && el.tags?.highway === 'traffic_signals' && el.lon != null) {
+      if (el?.type === 'node' && el.tags?.highway === 'traffic_signals' && Number.isFinite(el.lon) && Number.isFinite(el.lat)) {
         const [x, z] = proj.project(el.lon, el.lat);
         signals.push({ x, z });
       }
@@ -428,10 +434,11 @@ export function parseCity(elements, proj, sampleHeight) {
     }
     if (el.type === 'way' && tags.highway) {
       const highway = tags.highway;
-      const line = elementLine(el, proj);
+      const drive = DRIVE.test(highway);
+      const line = elementLine(el, proj, drive);
       if (!line || line.points.length < 2) continue;
       const points = line.closed ? [...line.points, line.points[0].slice()] : line.points;
-      if (DRIVE.test(highway) && tags.tunnel !== 'yes' && tags.tunnel !== 'culvert') {
+      if (drive && tags.tunnel !== 'yes' && tags.tunnel !== 'culvert') {
         let oneway = tags.oneway === 'yes' || tags.oneway === '1' || tags.junction === 'roundabout';
         if ((highway === 'motorway' || highway === 'motorway_link') && tags.oneway !== 'no') oneway = true;
         let ordered = points;
@@ -444,15 +451,22 @@ export function parseCity(elements, proj, sampleHeight) {
         const lv = Number.isFinite(layer) && layer > 0 ? layer : 1;
         const lift = deckLift(tags, ordered, bridge, lv);
         const width = carriageWidth(tags, highway);
+        // Keep the Bund's reconstructed boulevard. Elsewhere shoulders and
+        // bus bays can widen a carriageway without adding a traffic lane.
+        const bund = BUND_BOULEVARD.test(tags.name || '');
+        const taggedLanes = Number(tags.lanes);
+        const lanes = !bund && Number.isInteger(taggedLanes) && taggedLanes >= 1 && taggedLanes <= 12
+          ? taggedLanes : laneCount(width);
         roads.push({
           id: el.id,
           points: ordered,
           drive: true,
           oneway,
+          oneWayMarkings: oneway && !bund,
           bridge,
           link: /_link$/.test(highway),
           width,
-          lanes: laneCount(width),
+          lanes,
           cls: CLASS[highway] ?? ROAD.RESIDENTIAL,
           speed: parseSpeed(tags, SPEED[highway] || 8),
           lift,

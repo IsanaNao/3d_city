@@ -20,6 +20,13 @@ const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _waterClip = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _clipList = [_waterClip];
+
+// The renderer's clipping planes for every other pass: one plane that never
+// clips. A material's program depends on how many planes are active, so a
+// view with none and a mirror with one would compile every material twice.
+// With the same count both share one program; the view pays one dot product
+// per fragment.
+export const VIEW_CLIP = Object.freeze([new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e9)]);
 const _bias = new THREE.Matrix4().set(
   0.5, 0.0, 0.0, 0.5,
   0.0, 0.5, 0.0, 0.5,

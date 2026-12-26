@@ -88,6 +88,7 @@ export class Environment {
     this.bakedSun = new THREE.Vector3();
     this.baked = -1;
     this.bakedAt = 0;
+    this.lastSun = new THREE.Vector3(0, 1, 0);
   }
 
   // sun: unit vector towards the sun in world space.
@@ -149,6 +150,22 @@ export class Environment {
     this.bloom = BLOOM.day + (BLOOM.night - BLOOM.day) * this.dark;
     this.balance.set(1, 1, 1).lerp(DAYLIGHT, this.daylight);
 
+    this.lastSun.copy(sun);
+    this.bakeSky();
+  }
+
+  // A lost WebGL context takes the baked map's pixels with it; the next
+  // bakeSky() renders it again.
+  invalidateSky() {
+    this.baked = -1;
+    this.bakedAt = -Infinity;
+  }
+
+  // Re-render the sky reflection map when the sun has moved enough, at most
+  // every 200 ms. A change inside that window stays pending, so call this
+  // each frame to catch up once the time stops moving.
+  bakeSky() {
+    const sun = this.lastSun;
     const now = performance.now();
     if (now - this.bakedAt > 200 && (this.baked < 0 || sun.angleTo(this.bakedSun) > 0.006 || Math.abs(this.dark - this.baked) > 0.04)) {
       this.bakedAt = now;

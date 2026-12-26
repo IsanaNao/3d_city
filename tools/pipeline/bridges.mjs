@@ -12,7 +12,7 @@ export function wayLength(points) {
 export function projectWay(el, proj) {
   const points = [];
   for (const g of el.geometry || []) {
-    if (g.lon == null || g.lat == null) continue;
+    if (!Number.isFinite(g?.lon) || !Number.isFinite(g?.lat)) continue;
     const [x, z] = proj.project(g.lon, g.lat);
     const prev = points[points.length - 1];
     if (prev && Math.hypot(x - prev[0], z - prev[1]) < 1) continue;

@@ -6,11 +6,11 @@ import { createCrowd, personPose, stepCrowd } from './crowd.js';
 export const CAR_STRIDE = 5; // x y z dx dz; NaN x = car off the graph
 export const PERSON_STRIDE = 6; // x y z dx dz bob
 
-export function createStreets(roads) {
+export function createStreets(roads, { crowdBox } = {}) {
   const graph = prepareGraph(roads);
   const count = Math.min(2800, Math.max(12, Math.round(graph.edges.reduce((s, e) => s + e.length, 0) / 180)));
   const sim = graph.edges.length ? createSim(graph, { count, seed: 7 }) : null;
-  const crowd = sim ? createCrowd(graph, { seed: 11 }) : null;
+  const crowd = sim ? createCrowd(graph, { seed: 11, box: crowdBox }) : null;
   return { graph, sim, crowd };
 }
 

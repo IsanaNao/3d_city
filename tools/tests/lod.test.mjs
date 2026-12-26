@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { createLandmarks } from '../../src/world/landmarks.js';
 import { mergeChildren } from '../../src/world/merge.js';
-import { buildTerrainChunks, repaintTerrain, updateTerrainLod } from '../../src/world/terrainlod.js';
+import { buildTerrainChunks, repaintTerrain, terrainLevel, updateTerrainLod } from '../../src/world/terrainlod.js';
 import { createClusters } from '../../src/world/clusters.js';
 import { TILE } from '../../src/shared/geo.js';
 
@@ -107,4 +107,69 @@ test('a distant block of tiles draws as one merged mesh and splits again up clos
   assert.ok(tiles.every((g) => g.userData.parts.building.visible));
   for (const g of tiles) clusters.remove(g);
   assert.equal(merged().length, 0);
+});
+
+test('a lone mesh stays visible while other parts of its block are merged', () => {
+  const scene = new THREE.Scene();
+  const clusters = createClusters(scene);
+  const a = fakeTile(scene, 0, 0);
+  const b = fakeTile(scene, 1, 0);
+  const road = a.userData.parts.road = new THREE.Mesh(new THREE.PlaneGeometry(10, 10));
+  a.add(road);
+  const eye = new THREE.Vector3(5000, 300, 5000);
+  clusters.add(a, 0, 0);
+  clusters.update(eye);
+  assert.equal(clusters.drawn, 0);
+  assert.ok(a.userData.parts.building.visible);
+  clusters.add(b, 1, 0);
+  clusters.update(eye);
+  assert.ok(road.visible);
+  assert.ok(!a.userData.parts.building.visible);
+  assert.equal(scene.children.filter((m) => m.isMesh).length, 1);
+});
+
+test('unloading drops stale merged geometry immediately, even while the block is near', () => {
+  const scene = new THREE.Scene();
+  const clusters = createClusters(scene);
+  const far = new THREE.Vector3(5000, 300, 5000);
+  const a = fakeTile(scene, 0, 0);
+  const b = fakeTile(scene, 1, 0);
+  clusters.add(a, 0, 0);
+  clusters.add(b, 1, 0);
+  clusters.update(far);
+  const merged = scene.children.find((m) => m.isMesh);
+  let disposed = 0;
+  merged.geometry.addEventListener('dispose', () => disposed++);
+  clusters.update(new THREE.Vector3());
+  scene.remove(b);
+  clusters.remove(b);
+  assert.equal(disposed, 1);
+  assert.ok(!scene.children.includes(merged));
+  clusters.update(far);
+  assert.ok(a.userData.parts.building.visible);
+  assert.equal(clusters.drawn, 0);
+  const replacement = fakeTile(scene, 1, 0);
+  clusters.add(replacement, 1, 0);
+  clusters.update(far);
+  assert.equal(clusters.drawn, 1);
+  clusters.remove(replacement);
+  assert.ok(a.userData.parts.building.visible);
+  assert.equal(clusters.drawn, 0);
+});
+
+test('terrain detail does not swap back and forth at a distance limit', () => {
+  assert.equal(terrainLevel(500), 0);
+  assert.equal(terrainLevel(1500), 1);
+  assert.equal(terrainLevel(9000), 3);
+  // A camera hovering just either side of 1100 m keeps one level.
+  let level = terrainLevel(1099);
+  const seen = new Set();
+  for (const d of [1101, 1099, 1105, 1097, 1150, 1090]) { level = terrainLevel(d, level); seen.add(level); }
+  assert.deepEqual([...seen], [0]);
+  // Well past the limit it does turn coarser, and back inside it turns finer at once.
+  assert.equal(terrainLevel(1200, 0), 1);
+  assert.equal(terrainLevel(1099, 1), 0);
+  // A big jump lands on the right level directly.
+  assert.equal(terrainLevel(9000, 0), 3);
+  assert.equal(terrainLevel(300, 3), 0);
 });

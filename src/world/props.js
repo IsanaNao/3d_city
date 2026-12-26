@@ -138,12 +138,6 @@ export function lampGeometries() {
   return lampGeos;
 }
 
-function boxAt(w, h, d, y) {
-  const geo = new THREE.BoxGeometry(w, h, d);
-  geo.translate(0, y + h / 2, 0);
-  return geo;
-}
-
 let cupolaMat = null;
 function cupolaMaterial() {
   if (cupolaMat) return cupolaMat;
@@ -235,26 +229,16 @@ export function cupolaMesh(props) {
 }
 
 let propMaterial = null;
-export function staticPropMesh(props) {
-  const geos = [];
-  for (const prop of props) {
-    let geo = null;
-    if (prop.kind === PROP.AC) geo = boxAt(prop.scale * 1.5, prop.extra, prop.scale, 0);
-    else if (prop.kind === PROP.TANK) geo = new THREE.CylinderGeometry(prop.scale * 0.55, prop.scale * 0.55, prop.extra, 8).translate(0, prop.extra / 2, 0);
-    else if (prop.kind === PROP.PENTHOUSE) geo = boxAt(prop.scale, prop.extra, prop.scale * 0.72, 0);
-    else if (prop.kind === PROP.PIER) {
-      const h = Math.max(1.2, prop.extra || 4);
-      geo = new THREE.CylinderGeometry(0.45, 0.7, h, 6).translate(0, h / 2, 0);
-    }
-    if (!geo) continue;
-    geo.rotateY(prop.rot || 0);
-    geo.translate(prop.x, prop.y, prop.z);
-    geos.push(geo);
-  }
-  if (!geos.length) return null;
-  const merged = mergeGeometries(geos);
+// Rooftop and quay blocks arrive from the tile worker as one indexed mesh
+// (src/shared/propgeo.js); this only wraps the arrays.
+export function staticPropMesh(arrays) {
+  if (!arrays) return null;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(arrays.position, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(arrays.normal, 3));
+  geo.setIndex(new THREE.BufferAttribute(arrays.index, 1));
   propMaterial ??= new THREE.MeshStandardMaterial({ color: 0x9c978f, roughness: 0.8, metalness: 0.1 });
-  const mesh = new THREE.Mesh(merged, propMaterial);
+  const mesh = new THREE.Mesh(geo, propMaterial);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;

@@ -14,19 +14,24 @@
     "preview": "vite preview --host 127.0.0.1 --port 4317 --strictPort",
     "fetch": "node tools/pipeline/fetch.mjs",
     "compile": "node --max-old-space-size=4096 tools/pipeline/compile.mjs",
-    "pipeline": "node tools/pipeline/fetch.mjs && node --max-old-space-size=4096 tools/pipeline/compile.mjs",
+    "pipeline": "node --max-old-space-size=4096 tools/pipeline/pipeline.mjs",
     "textures": "node tools/assets/fetch_textures.mjs",
-    "test": "node tools/tests/run.mjs"
+    "test": "node tools/tests/run.mjs",
+    "lint": "eslint ."
   },
   "dependencies": {
     "earcut": "^2.2.4",
     "n8ao": "^2.0.1",
     "pngjs": "^7.0.0",
     "postprocessing": "^6.39.5",
-    "three": "^0.186.1"
+    "three": "^0.186.1",
+    "three-mesh-bvh": "^0.10.1"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
     "fflate": "^0.8.3",
+    "globals": "^15.15.0",
     "jpeg-js": "^0.4.4",
     "ktx2-encoder": "^0.6.0",
     "vite": "^6.3.5"

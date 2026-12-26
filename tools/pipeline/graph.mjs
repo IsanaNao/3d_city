@@ -34,24 +34,33 @@ function crosswalk(points, ys, width) {
   };
 }
 
-export function buildRoadGraph(roads, signals) {
-  const drive = roads.filter((road) => road.drive && road.points.length >= 2);
-  const usage = new Map();
-  const use = (p, id) => {
-    const key = coordKey(p[0], p[1]);
-    let set = usage.get(key);
-    if (!set) usage.set(key, set = new Set());
-    set.add(id);
-  };
-  drive.forEach((road, id) => {
-    for (const p of road.points) use(p, id);
-  });
-  const isSplit = (p) => (usage.get(coordKey(p[0], p[1]))?.size || 0) >= 2;
+// A crossing at the same x,z need not connect (e.g. a viaduct).
+// Older geometry-only inputs have no OSM IDs, so keep their coordinate key.
+const nodeKey = (p) => p[2] ?? coordKey(p[0], p[1]);
 
+// Find shared vertices before inserting regular samples. Two samples that
+// happen to coincide do not create a new turn.
+export function roadJunctions(roads) {
+  const first = new Map();
+  const shared = new Set();
+  for (const road of roads) {
+    if (!road.drive) continue;
+    for (const p of road.points) {
+      const key = nodeKey(p);
+      if (!first.has(key)) first.set(key, road);
+      else if (first.get(key) !== road) shared.add(key);
+    }
+  }
+  return (p) => shared.has(nodeKey(p));
+}
+
+export function buildRoadGraph(roads, signals, isSplit = roadJunctions(roads)) {
+  const drive = roads.filter((road) => road.drive && road.points.length >= 2);
   const nodes = [];
   const index = new Map();
-  const nodeFor = (x, y, z) => {
-    const key = coordKey(x, z);
+  const nodeFor = (point, y) => {
+    const key = nodeKey(point);
+    const [x, z] = point;
     if (index.has(key)) return index.get(key);
     const id = nodes.length;
     nodes.push({ x, y, z, signal: 0 });
@@ -77,8 +86,8 @@ export function buildRoadGraph(roads, signals) {
   for (const piece of pieces) {
     const a = piece.points[0];
     const b = piece.points[piece.points.length - 1];
-    nodeFor(a[0], piece.y[0], a[1]);
-    nodeFor(b[0], piece.y[piece.y.length - 1], b[1]);
+    nodeFor(a, piece.y[0]);
+    nodeFor(b, piece.y.at(-1));
   }
   for (const node of nodes) {
     for (const signal of signals) {
@@ -93,13 +102,20 @@ export function buildRoadGraph(roads, signals) {
   const crosswalks = [];
   for (const piece of pieces) {
     const length = polylineLength(piece.points);
-    if (length < 4) continue;
-    const offset = Math.max(0.7, Math.min(piece.road.width * 0.26, piece.road.width * 0.5 - 0.55));
+    // Short pieces are kept: OSM splits a street at every junction, and the
+    // few metres between the two halves of a dual carriageway are often
+    // all that joins them. Dropping them cut the network into dead ends.
+    if (length < 0.5) continue;
+    // Keep the simulated stream on a lane centre rather than a divider.
+    // On a shared single lane keep opposing traffic to the right.
+    const { lanes = 2, width, oneway } = piece.road;
+    const tracks = oneway ? lanes : Math.max(2, lanes);
+    const offset = width * ((Math.floor(tracks * 0.75) + 0.5) / tracks - 0.5);
     const lane = offsetPolyline(piece.points, offset);
     const flat = [];
     for (let i = 0; i < lane.length; i++) flat.push(lane[i][0], piece.y[i] ?? piece.y[piece.y.length - 1], lane[i][1]);
-    const a = nodeFor(piece.points[0][0], piece.y[0], piece.points[0][1]);
-    const b = nodeFor(piece.points.at(-1)[0], piece.y.at(-1), piece.points.at(-1)[1]);
+    const a = nodeFor(piece.points[0], piece.y[0]);
+    const b = nodeFor(piece.points.at(-1), piece.y.at(-1));
     const forward = {
       a, b, speed: piece.road.speed, cls: piece.road.cls, points: flat,
     };
@@ -114,7 +130,7 @@ export function buildRoadGraph(roads, signals) {
     }
     const end = piece.points.at(-1);
     const junction = isSplit(end) || nodes[b]?.signal;
-    if (junction && piece.road.cls !== ROAD.MOTORWAY && piece.road.cls !== ROAD.LINK) {
+    if (junction && length >= 4 && piece.road.cls !== ROAD.MOTORWAY && piece.road.cls !== ROAD.LINK) {
       const mark = crosswalk(piece.points, piece.y, Math.min(piece.road.width, 46));
       if (mark) crosswalks.push(mark);
     }

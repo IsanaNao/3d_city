@@ -12,10 +12,20 @@ export function smoothstep(e0, e1, x) {
   return t * t * (3 - 2 * t);
 }
 
-export function sunVector(hour, dayOfYear = 172, latDeg = 31.23) {
+// Minutes by which the sundial runs ahead of mean solar time.
+export function equationOfTime(dayOfYear) {
+  const b = (2 * Math.PI / 364) * (dayOfYear - 81);
+  return 9.87 * Math.sin(2 * b) - 7.53 * Math.cos(b) - 1.5 * Math.sin(b);
+}
+
+// Clock time is for the 120°E meridian; Shanghai lies 1.5° east of it, so its
+// sun runs about six minutes ahead, plus or minus a quarter of an hour over
+// the year from the equation of time.
+export function sunVector(hour, dayOfYear = 172, latDeg = 31.23, lonDeg = 121.47) {
   const lat = latDeg * DEG;
   const decl = 23.44 * DEG * Math.sin((2 * Math.PI / 365) * (dayOfYear - 81));
-  const ha = (hour - 12) * 15 * DEG;
+  const solar = hour + (lonDeg - 120) / 15 + equationOfTime(dayOfYear) / 60;
+  const ha = (solar - 12) * 15 * DEG;
   const sinAlt = Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(ha);
   const altitude = Math.asin(clamp(sinAlt, -1, 1));
   const cosAlt = Math.cos(altitude);
@@ -77,12 +87,6 @@ function hexToRgb(hex) {
   return [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
 }
 
-function mixHex(a, b, t) {
-  const A = hexToRgb(a);
-  const B = hexToRgb(b);
-  return [lerp(A[0], B[0], t), lerp(A[1], B[1], t), lerp(A[2], B[2], t)];
-}
-
 function mixRgb(a, b, t) {
   return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 }
@@ -101,4 +105,26 @@ export function skyColors(altitude) {
   const horizon = mixRgb(mixRgb(nightHorizon, setHorizon, Math.min(1, sunset * 1.15)), dayHorizon, day);
   const sun = mixRgb(hexToRgb(0xffb15a), hexToRgb(0xfff4dd), day);
   return { zenith, horizon, sun, day, night: nightFactor(altitude), sunset };
+}
+
+// Truncate once, in minutes. A whole minute represented in fractional
+// hours can land just below its integer boundary (e.g. 01:01).
+export function formatHour(hour) {
+  const minutes = Math.floor(hour * 60 + 1e-9) % 1440;
+  const h = Math.floor(minutes / 60);
+  return `${String(h).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+// The time and date in Shanghai, whatever the visitor's own time zone.
+export function shanghaiClock(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const get = (type) => Number(parts.find((p) => p.type === type).value);
+  const year = get('year');
+  const month = get('month');
+  const day = get('day');
+  const dayOfYear = Math.round((Date.UTC(year, month - 1, day) - Date.UTC(year, 0, 0)) / 86400000);
+  return { hour: get('hour') + get('minute') / 60, dayOfYear, month, day };
 }

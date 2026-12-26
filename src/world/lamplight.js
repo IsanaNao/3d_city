@@ -153,3 +153,14 @@ export class LampLight {
     r.shadowMap.autoUpdate = shadows;
   }
 }
+
+// Stand-ins for shader warm-up: the pools arrive with tiles and the beams
+// with traffic, both after loading, but their programs only depend on these
+// two shared materials and on being instanced.
+let warmScene = null;
+export function lampWarmScene() {
+  if (warmScene) return warmScene;
+  warmScene = new THREE.Scene();
+  warmScene.add(lampPools([{ x: 0, y: 0, z: 0 }]), new THREE.InstancedMesh(beamGeometry(4.2), beamMaterial, 1));
+  return warmScene;
+}

@@ -19,6 +19,8 @@ import { BinWriter, binReader } from './bin.js';
 //   u8 kind | u8 reserved | u16 pond level (cm above -100 m, 0 none) | u16 nRings
 //   ring: u16 n | n * (f32 x, f32 z)
 // road mesh, 7 floats per vertex: x y z across along class flags
+//   carriageway flags = 10 + lanes (+ 0.25 for one-way paint)
+//   crosswalk flags = 10 + width in metres (legacy 0 has no width)
 //   then nRoadIdx u32 indices
 // prop:
 //   u8 kind | u8 variant | u16 reserved

@@ -24,6 +24,7 @@ export const cityUniforms = {
   // have joined its show (src/shared/sun.js lightShow).
   uShowRGB: { value: new THREE.Color(1, 0.1, 0.3) },
   uLightShow: { value: 0 },
+  uShowCycle: { value: 0 },
   uNightBlue: { value: 0.35 },
   uLampOn: { value: 0 },
   uLampMap: { value: null },
@@ -381,7 +382,8 @@ const FACADE_MAIN = /* glsl */`
     }
     float cols = max(1.0, floor(vWall.y / pitch + 0.5));
     float cellW = max(vWall.y, 0.5) / cols;
-    float u = vWall.x / cellW + hash12(vec2(floor(v / max(floorH * 4.0, 1.0)), seed)) * 0.85;
+    // A wall has a whole number of aligned bays, even across floor bands.
+    float u = vWall.x / cellW;
     float fyAll = v / floorH, row = floor(fyAll), col = floor(u);
     vec2 room = vec2(col + mod(seed, 61.0) * 17.0, row + mod(seed, 53.0) * 13.0);
     float fx = fract(u), fy = fract(fyAll);
@@ -399,16 +401,17 @@ const FACADE_MAIN = /* glsl */`
     bool usePhoto = photo > -0.5 && !shop;
     vec4 ph = vec4(0.0);
     if (usePhoto) {
-      // shift each building's photo by whole cells so neighbours differ,
-      // then slide and flip every few floors so one tile is not stamped down the wall
+      // Shift only by whole photo cells. Arbitrary scale or fractional
+      // shifts detach the glass mask from the rooms lit behind it.
       float band = floor(fyAll * 0.5);
       float flip = step(0.5, hash12(vec2(band, seed + 2.0)));
-      float slide = hash12(vec2(band + 3.0, floor(seed))) - 0.5;
-      vec2 puv = vec2((u + pgrid.z) / pgrid.x, -(fyAll + pgrid.w) / pgrid.y) + floor(fract(sf * vec2(5.3, 3.7)) * pgrid.xy) / pgrid.xy;
-      puv.x += slide * 0.7;
-      puv.x = mix(puv.x, -puv.x, flip);
-      puv *= mix(0.84, 1.26, fract(sf * 4.9));
-      ph = texture(uFacade, vec3(puv, photo));
+      float slide = floor(hash12(vec2(band + 3.0, seed)) * pgrid.x);
+      vec2 cell = vec2(mix(u, -u, flip) + slide, fyAll + floor(fract(sf * 3.7) * pgrid.y));
+      vec2 puv = (cell + pgrid.zw) * vec2(1.0, -1.0) / pgrid.xy;
+      // Choose mip levels from the continuous grid, not the band offsets.
+      vec2 uvScale = vec2(1.0 - 2.0 * flip, -1.0) / pgrid.xy;
+      vec2 grid = vec2(u, fyAll);
+      ph = textureGrad(uFacade, vec3(puv, photo), dFdx(grid) * uvScale, dFdy(grid) * uvScale);
     }
     float valid = 1.0;
     if (kind < 1.5 && !shop && !usePhoto) valid *= step(podiumBlock ? 0.04 : 0.18, hash12(room + 41.0));
@@ -485,7 +488,14 @@ const FACADE_MAIN = /* glsl */`
     // so a far estate is a scatter of light, not a wall of lit glass.
     float farOn = mix(clamp(onRate * 1.15, 0.0, 1.0) * mix(0.7, 1.0, floorOn), floorGlow, tall);
     float on = mix(onClose, farOn, far);
-    if (towerShaft || height > 70.0) on = floorGlow;
+    if (towerShaft || height > 70.0) {
+      // Adjacent bays share an office. Keep the floor average once the
+      // windows become too small to resolve individual suites.
+      float bays = max(1.0, floor(7.5 / cellW + 0.5));
+      float suite = hash12(vec2(floor(col / bays) + seed, row));
+      float occupied = mix(0.12, 1.16, step(0.18, suite));
+      on = floorGlow * mix(occupied, 1.0, far);
+    }
     // The shop floors of an office or shopping podium stay lit late; the
     // floors above, and housing slabs of the same height, light room by room.
     bool podiumLit = podiumBlock && kind > 1.5 && kind < 3.5;
@@ -753,7 +763,7 @@ function patchFacade(shader) {
 export function createBuildingMaterial() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   material.onBeforeCompile = patchFacade;
-  material.customProgramCacheKey = () => 'sh-facade-39';
+  material.customProgramCacheKey = () => 'sh-facade-40';
   return material;
 }
 
@@ -867,10 +877,23 @@ export function createGroundMaterial({ carpet = false } = {}) {
   return material;
 }
 
+// Average a strip over the pixel footprint. Narrow paint fades with its
+// coverage instead of blinking on and off as the camera moves.
+const ROAD_PAINT = /* glsl */`
+float stripCoverage(float d, float halfWidth, float pixel) {
+  return clamp((halfWidth - abs(d)) / pixel + 0.5, 0.0, min(1.0, 2.0 * halfWidth / pixel));
+}
+float repeatPaint(float phase, float duty, float pixel) {
+  float stripe = stripCoverage(fract(phase) - 0.5, duty * 0.5, pixel);
+  return mix(stripe, duty, smoothstep(0.35, 1.0, pixel));
+}
+`;
+
 const ROAD = /* glsl */`
   float cls = vCls;
   float across = vRoad.x;
   float along = vRoad.y;
+  vec2 pixel = max(fwidth(vRoad), vec2(1e-4));
   float grain = vnoise(vWorld.xz * 1.3) * 0.6 + vnoise(vWorld.xz * 0.21) * 0.4;
   vec3 col = vec3(0.075, 0.077, 0.08) * (0.85 + 0.3 * grain);
   if (cls < 0.5) col *= 0.9;
@@ -916,8 +939,12 @@ const ROAD = /* glsl */`
     col = mix(col, col * 0.55, joint);
     rough = 0.88;
   } else if (cls > 6.5 && cls < 7.5) {
-    float stripe = step(0.38, fract(along * 1.35));
-    col = mix(vec3(0.09, 0.09, 0.095), vec3(0.72, 0.72, 0.68), stripe);
+    // Bars run with traffic and repeat across the road. Old tiles have
+    // no width, so retain a four-lane estimate for those crossings.
+    float width = vFlags > 10.0 ? vFlags - 10.0 : 14.0;
+    float bars = max(1.0, floor(width / 0.8 + 0.5));
+    float stripe = repeatPaint((across + 1.0) * 0.5 * bars, 0.55, pixel.x * 0.5 * bars);
+    col = mix(col, vec3(0.72, 0.72, 0.68) * (0.9 + 0.15 * grain), stripe);
     rough = 0.7;
     gNs = 0.0;
   } else if (cls > 8.5 && cls < 9.5) {
@@ -929,27 +956,31 @@ const ROAD = /* glsl */`
     rough = mix(rough, 0.3, rail);
     if (tunnel) totalEmissiveRadiance += vec3(0.25, 0.55, 0.85) * uNight * 0.45;
   } else if (!under && !curb && cls < 6.5) {
-    float edgeLine = 1.0 - smoothstep(0.0, 0.018, abs(abs(across) - 0.94));
-    float paint = edgeLine;
+    // Distances in approximate metres, so paint on the Bund boulevard
+    // is no wider than it is on a two-lane road.
+    bool oneWay = vFlags - floor(vFlags + 0.5) > 0.125;
+    float halfWidth = 0.5 * (lanes * 3.35 + 0.5);
+    float x = across * halfWidth;
+    float px = pixel.x * halfWidth;
+    float paint = stripCoverage(abs(x) - (halfWidth - 0.25), 0.075, px);
     vec3 paintCol = vec3(0.75, 0.75, 0.7);
-    if (lanes >= 8.0) {
-      float median = 1.0 - smoothstep(0.018, 0.055, abs(across));
-      col = mix(col, vec3(0.1, 0.105, 0.09), median * 0.9);
-    }
-    for (int i = 1; i < 12; i++) {
-      if (float(i) >= lanes) break;
-      float boundary = float(i) / lanes * 2.0 - 1.0;
-      bool center = abs(float(i) - lanes * 0.5) < 0.51 && mod(lanes, 2.0) < 0.1;
-      float line = 1.0 - smoothstep(0.0, center ? 0.01 : 0.012, abs(across - boundary));
-      if (center) line = max(
-        1.0 - smoothstep(0.0, 0.008, abs(across - (boundary - 0.02))),
-        1.0 - smoothstep(0.0, 0.008, abs(across - (boundary + 0.02)))
-      );
-      float dash = center || cls < 1.5 ? 1.0 : step(0.42, fract(along / 7.5));
-      if (cls > 3.5 && !center) dash *= 0.0;
-      if (center && cls > 3.5) dash = step(0.48, fract(along / 6.0));
-      paint = max(paint, line * dash);
-      if (center && cls < 2.5) paintCol = mix(paintCol, vec3(0.72, 0.62, 0.18), line * dash);
+    if (lanes > 1.5) {
+      // Only the nearest internal divider can be resolved at street scale.
+      float divider = clamp(floor((across + 1.0) * lanes * 0.5 + 0.5), 1.0, lanes - 1.0);
+      float d = x - (2.0 * divider / lanes - 1.0) * halfWidth;
+      bool center = !oneWay && 2.0 * divider == lanes;
+      if (center && cls < 3.5) {
+        // The reconstructed Bund boulevard retains its narrow median.
+        float separation = lanes >= 8.0 ? 0.48 : 0.155;
+        if (lanes >= 8.0) col = mix(col, vec3(0.1, 0.105, 0.09), stripCoverage(d, 0.4, px));
+        float yellow = stripCoverage(abs(d) - separation, 0.075, px);
+        paintCol = mix(paintCol, vec3(0.88, 0.55, 0.055), step(paint, yellow));
+        paint = max(paint, yellow);
+      } else if (center || cls < 3.5 || oneWay) {
+        float period = cls < 0.5 ? 15.0 : 6.0;
+        float dash = repeatPaint(along / period, 0.5, pixel.y / period);
+        paint = max(paint, stripCoverage(d, 0.075, px) * dash);
+      }
     }
     col = mix(col, paintCol * (0.9 + 0.15 * grain), clamp(paint, 0.0, 1.0) * 0.92);
     gNs *= 1.0 - 0.55 * clamp(paint, 0.0, 1.0);
@@ -985,20 +1016,21 @@ export function createRoadMaterial() {
         ${WORLD_VERT_PARS}
         ${LAMP_PARS}
         ${NOISE}
-        ${GROUND_PARS}`)
+        ${GROUND_PARS}
+        ${ROAD_PAINT}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         ${ROAD}
         // From a drone height a lamp pool is a texel wide and the streets go
         // dark; in aerial night footage carriageways are continuous orange
         // lines, brightest on the arterials.
-        if (vCls < 6.5) {
+        if (vCls < 6.5 && !under && !curb) {
           float farRoad = smoothstep(350.0, 1600.0, distance(cameraPosition, vWorld));
           totalEmissiveRadiance += vec3(1.0, 0.62, 0.3) * uNight * farRoad * (vCls < 2.5 ? 0.38 : 0.16);
         }`)
       .replace('#include <normal_fragment_maps>', PHOTO_NORMAL)
       .replace('#include <lights_fragment_end>', LAMP_READ);
   };
-  material.customProgramCacheKey = () => 'sh-road-7';
+  material.customProgramCacheKey = () => 'sh-road-8';
   material.polygonOffset = true;
   material.polygonOffsetFactor = -1;
   material.polygonOffsetUnits = -1;

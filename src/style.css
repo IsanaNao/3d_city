@@ -39,6 +39,7 @@ h1 {
 #subtitle { margin: 4px 0 0; color: var(--muted); }
 
 #panel {
+  position: fixed;
   top: 18px;
   right: 18px;
   width: min(280px, calc(100vw - 32px));
@@ -65,6 +66,17 @@ button {
 }
 button:hover { border-color: var(--brass); }
 .check { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 14px; }
+#show-option:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+#show-option label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+#show-scheme {
+  color-scheme: dark;
+  color: var(--ink);
+  background: #182437;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px;
+  font-size: 13px;
+}
 #stats { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
 
 #inspect {
@@ -86,6 +98,13 @@ button:hover { border-color: var(--brass); }
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6);
 }
 #hint { left: 20px; bottom: 28px; }
+#hint p { margin: 0; }
+/* A tablet has no right button, wheel or keys: tell it about fingers. */
+#hint .for-touch { display: none; }
+@media (pointer: coarse) {
+  #hint .for-mouse { display: none; }
+  #hint .for-touch { display: block; }
+}
 #credit { right: 18px; bottom: 16px; max-width: min(420px, 46vw); text-align: right; }
 #credit a { color: var(--brass); }
 
@@ -113,11 +132,33 @@ button:hover { border-color: var(--brass); }
 }
 #inspect[hidden] { display: none; }
 
+#fold {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+
+/* Phones: the panel sits at the bottom and folds down to the clock; the
+   credit follows the title and the building card sits above the panel,
+   both by their measured heights (src/app/layout.js), since the title wraps
+   and the panel folds. */
 @media (max-width: 720px) {
   h1 { font-size: 32px; }
-  #title { top: 12px; left: 12px; }
+  #title { top: 12px; left: 12px; right: 12px; }
   #panel { top: auto; bottom: 12px; right: 12px; left: 12px; width: auto; }
+  #panel.folded #panel-body { display: none; }
+  #fold:not([hidden]) { display: block; }
   #hint { display: none; }
-  #credit { left: 12px; right: 12px; top: 92px; bottom: auto; text-align: left; max-width: none; }
-  #inspect { bottom: 210px; }
+  #credit {
+    left: 12px;
+    right: 12px;
+    top: calc(12px + var(--title-h, 80px) + 6px);
+    bottom: auto;
+    text-align: left;
+    max-width: none;
+    font-size: 11px;
+  }
+  #inspect { bottom: calc(12px + var(--panel-h, 200px) + 10px); }
 }

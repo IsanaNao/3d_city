@@ -27,7 +27,7 @@ function carGeometry() {
 
 const PAINTS = [0xf4f4f2, 0x23272c, 0x8e969e, 0xb4232a, 0x1d4f8c, 0xd6a31c, 0x1e6b4c, 0xe7e2d8];
 
-// Paint belongs to the car, not to its instance slot: main.js packs the cars
+// Paint belongs to the car, not to its instance slot: streets.js packs the cars
 // near the camera into the first slots and repaints a slot when its car changes.
 export function carPaint(i, color) {
   return color.setHex(i % 7 === 0 ? 0xd6a31c : PAINTS[i % PAINTS.length]);
@@ -42,7 +42,7 @@ export function createCarFleet(count) {
   const glass = new THREE.InstancedMesh(glassGeo, new THREE.MeshStandardMaterial({
     color: 0x0c1218, roughness: 0.08, metalness: 0.9,
   }), count);
-  glass.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  glass.instanceMatrix = body.instanceMatrix;
   const lampGeo = new THREE.BoxGeometry(0.12, 0.12, 0.22);
   const left = lampGeo.clone().translate(2.08, 0.58, 0.55);
   const right = lampGeo.clone().translate(2.08, 0.58, -0.55);
@@ -53,7 +53,7 @@ export function createCarFleet(count) {
     emissiveIntensity: 0,
   });
   const lamps = new THREE.InstancedMesh(lampsGeo, lampMat, count);
-  lamps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  lamps.instanceMatrix = body.instanceMatrix;
   const color = new THREE.Color();
   for (let i = 0; i < count; i++) body.setColorAt(i, carPaint(i, color));
   body.instanceColor.needsUpdate = true;
@@ -61,6 +61,8 @@ export function createCarFleet(count) {
   beams.instanceMatrix = body.instanceMatrix;
   beams.frustumCulled = false;
   beams.updateMatrixWorld(true);
+  // No valid transforms until the first pose buffer arrives.
+  body.count = glass.count = lamps.count = beams.count = 0;
   lampScene.add(beams);
   body.castShadow = false;
   body.frustumCulled = false;
@@ -96,13 +98,13 @@ export function createPersonFleet(count) {
     paint(new THREE.BoxGeometry(0.12, 0.56, 0.14).translate(0.09, 0.28, 0), 0xffffff),
   ]);
   const legs = new THREE.InstancedMesh(legsGeo, mat.clone(), count);
-  legs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  legs.instanceMatrix = mesh.instanceMatrix;
   legs.frustumCulled = false;
   const headGeo = new THREE.SphereGeometry(0.13, 8, 6).translate(0, 1.4, 0);
   const heads = new THREE.InstancedMesh(headGeo, new THREE.MeshStandardMaterial({
     color: 0xd2b49a, roughness: 0.65,
   }), count);
-  heads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  heads.instanceMatrix = mesh.instanceMatrix;
   heads.frustumCulled = false;
   const color = new THREE.Color();
   for (let i = 0; i < count; i++) {
@@ -111,6 +113,7 @@ export function createPersonFleet(count) {
   }
   mesh.instanceColor.needsUpdate = true;
   legs.instanceColor.needsUpdate = true;
+  mesh.count = legs.count = heads.count = 0;
   return { mesh, legs, heads, dummy: new THREE.Object3D(), count };
 }
 

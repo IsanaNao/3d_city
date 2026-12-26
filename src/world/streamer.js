@@ -1,135 +1,52 @@
 import * as THREE from 'three';
+import {
+  distanceField, embankmentSegments, hardBankHash, roadNearField, segmentsFromFlat,
+} from '../shared/bank.js';
 import { TILE, tileKey, tileOf } from '../shared/geo.js';
-import { LAND } from '../shared/kinds.js';
-import { buildBuildingGeometry, buildLandGeometry } from '../shared/meshbuild.js';
+import { KIND_NAME, PROP } from '../shared/kinds.js';
 import { decodeTerrain, sampleGrid } from '../shared/terrain.js';
-import { decodeTile } from '../shared/tileformat.js';
-import { KIND_NAME } from '../shared/kinds.js';
+import { VERSION as TILE_VERSION } from '../shared/tileformat.js';
+import { buildTile, tileContext } from '../shared/tilebuild.js';
 import { createBuildingMaterial, createGroundMaterial, createRoadMaterial, createWaterMaterial, pondMirrorUniforms } from './materials.js';
 import { lampPools, lampScene } from './lamplight.js';
 import { DETAIL_LAYER, WATER_LAYER } from './mirror.js';
-import { createBridges, syncBridgeNight } from './bridges.js';
-import { createEmbankments, embankmentSegments } from './embankment.js';
-import { LOCAL_AXIS_MATERIALS, createLandmarks, syncLandmarkNight } from './landmarks.js';
+import { createBridges } from './bridges.js';
+import { createEmbankments } from './embankment.js';
+import { LOCAL_AXIS_MATERIALS, createLandmarks } from './landmarks.js';
 import { mergeAcross, mergeChildren } from './merge.js';
+import { createCollisionIndex } from './collision.js';
 import { createClusters } from './clusters.js';
 import { createSkyline } from './outskirts.js';
 import { buildTerrainChunks, repaintTerrain, updateTerrainLod } from './terrainlod.js';
 import {
   cupolaMesh, instanceProps, lampGeometries, lampHeadMaterial, neonMesh, signMesh, signalGeometry, staticPropMesh, treeGeometry, treeGeometryFar,
 } from './props.js';
-import { PROP } from '../shared/kinds.js';
 
 // Beyond these distances (metres from the eye to the tile centre) the small
 // props and the simple tree crowns are hidden.
 const PROP_RANGE = 1100;
 const TREE_RANGE = 2200;
 
+// Tiles in flight at once. More only queues bytes behind each other and
+// makes the far ones arrive before the near ones.
+const MAX_INFLIGHT = 6;
+
 function setAttr(geo, name, array, size) {
   geo.setAttribute(name, new THREE.BufferAttribute(array, size));
 }
 
-function roadGeometry(roads) {
-  const verts = roads.verts;
-  const count = verts.length / 7;
-  if (!count || !roads.indices.length) return null;
-  const pos = new Float32Array(count * 3);
-  const road = new Float32Array(count * 2);
-  const cls = new Float32Array(count);
-  const flags = new Float32Array(count);
-  for (let i = 0; i < count; i++) {
-    pos[i * 3] = verts[i * 7];
-    pos[i * 3 + 1] = verts[i * 7 + 1];
-    pos[i * 3 + 2] = verts[i * 7 + 2];
-    road[i * 2] = verts[i * 7 + 3];
-    road[i * 2 + 1] = verts[i * 7 + 4];
-    cls[i] = verts[i * 7 + 5];
-    flags[i] = verts[i * 7 + 6];
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('aRoad', new THREE.BufferAttribute(road, 2));
-  geo.setAttribute('aCls', new THREE.BufferAttribute(cls, 1));
-  geo.setAttribute('aFlags', new THREE.BufferAttribute(flags, 1));
-  geo.setIndex(new THREE.BufferAttribute(roads.indices, 1));
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function segDist(px, pz, ax, az, bx, bz) {
-  const abx = bx - ax;
-  const abz = bz - az;
-  const ab2 = abx * abx + abz * abz || 1e-6;
-  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / ab2));
-  return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+// Bounds measured in the tile worker; three.js would otherwise walk every
+// vertex on the main thread for culling, picking and collision.
+function setBounds(geo, b) {
+  if (!b) return;
+  geo.boundingBox = new THREE.Box3(new THREE.Vector3().fromArray(b.min), new THREE.Vector3().fromArray(b.max));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(b.center), b.radius);
 }
 
 function blockHash(ix, iz) {
   let n = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
   n = Math.imul(n ^ (n >>> 13), 1274126177);
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
-}
-
-// Bare terrain used to be one grey. Paint pavement beside carriageways and a
-// patchwork of turf and yards in the blocks; parks and plazas still overlay it.
-function hardBankHash(segments) {
-  const cell = 48;
-  const buckets = new Map();
-  const key = (ix, iz) => (ix + 32768) * 65536 + (iz + 32768);
-  for (const seg of segments) {
-    const minX = Math.min(seg.ax, seg.bx) - seg.width - 8;
-    const maxX = Math.max(seg.ax, seg.bx) + seg.width + 8;
-    const minZ = Math.min(seg.az, seg.bz) - seg.width - 8;
-    const maxZ = Math.max(seg.az, seg.bz) + seg.width + 8;
-    const ix0 = Math.floor(minX / cell);
-    const ix1 = Math.floor(maxX / cell);
-    const iz0 = Math.floor(minZ / cell);
-    const iz1 = Math.floor(maxZ / cell);
-    for (let ix = ix0; ix <= ix1; ix++) {
-      for (let iz = iz0; iz <= iz1; iz++) {
-        const k = key(ix, iz);
-        let list = buckets.get(k);
-        if (!list) { list = []; buckets.set(k, list); }
-        list.push(seg);
-      }
-    }
-  }
-  return (x, z, extra = 0) => {
-    const ix = Math.floor(x / cell);
-    const iz = Math.floor(z / cell);
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        const list = buckets.get(key(ix + dx, iz + dz));
-        if (!list) continue;
-        for (const seg of list) {
-          if (segDist(x, z, seg.ax, seg.az, seg.bx, seg.bz) < seg.width + extra) return true;
-        }
-      }
-    }
-    return false;
-  };
-}
-
-// For every grid point, the distance to the nearest segment less its half
-// width, written only within `pad` metres of a segment.
-function distanceField(grid, segments, pad, field) {
-  const { originX, originZ, step, cols, rows } = grid;
-  for (const seg of segments) {
-    const reach = pad + (seg.width || 0);
-    const c0 = Math.max(0, Math.floor((Math.min(seg.ax, seg.bx) - reach - originX) / step));
-    const c1 = Math.min(cols - 1, Math.ceil((Math.max(seg.ax, seg.bx) + reach - originX) / step));
-    const r0 = Math.max(0, Math.floor((Math.min(seg.az, seg.bz) - reach - originZ) / step));
-    const r1 = Math.min(rows - 1, Math.ceil((Math.max(seg.az, seg.bz) + reach - originZ) / step));
-    for (let r = r0; r <= r1; r++) {
-      const z = originZ + r * step;
-      for (let c = c0; c <= c1; c++) {
-        const d = segDist(originX + c * step, z, seg.ax, seg.az, seg.bx, seg.bz) - (seg.width || 0);
-        const i = r * cols + c;
-        if (d < field[i]) field[i] = d;
-      }
-    }
-  }
-  return field;
 }
 
 // Each skyline box as a segment down its long axis, as wide as half its
@@ -153,11 +70,7 @@ function buildingSegments(skyline) {
 function roadSegments(roads) {
   const out = [];
   // From the traffic worker: a flat ax az bx bz buffer.
-  if (roads?.segments) {
-    const s = roads.segments;
-    for (let k = 0; k + 3 < s.length; k += 4) out.push({ ax: s[k], az: s[k + 1], bx: s[k + 2], bz: s[k + 3] });
-    return out;
-  }
+  if (roads?.segments) return segmentsFromFlat(roads.segments);
   for (const edge of roads?.edges || []) {
     const p = edge.points;
     if (!p || p.length < 6) continue;
@@ -199,9 +112,13 @@ function terrainSheet(grid, waterLevel, embankments, skyline) {
   };
 }
 
+// Bare terrain used to be one grey. Paint pavement beside carriageways and a
+// patchwork of turf and yards in the blocks; parks and plazas still overlay it.
 function paintTerrain(sheet, roads) {
   const { grid, pos, col, bank, nearBuilding, wet } = sheet;
-  const nearRoad = distanceField(grid, roadSegments(roads), 22, new Float32Array(grid.cols * grid.rows).fill(40));
+  // The traffic worker sends this field with its first reply. Measuring it
+  // here took a large share of a frame on a city-sized grid.
+  const nearRoad = roads?.nearRoad?.length === grid.cols * grid.rows ? roads.nearRoad : roadNearField(grid, roadSegments(roads));
   const n = grid.cols * grid.rows;
   for (let i = 0; i < n; i++) {
     const x = pos[i * 3];
@@ -246,35 +163,19 @@ function paintTerrain(sheet, roads) {
   return sheet;
 }
 
-// A riverside park is meshed as one sheet. Triangles that fall onto the flood
-// wall or the promenade would drape grass over the stone, so those faces go.
-function stripBankDrape(geo, onBank, waterLevel) {
-  const srcP = geo.position;
-  const srcN = geo.normal;
-  const srcC = geo.color;
-  const pos = [];
-  const nrm = [];
-  const col = [];
-  const wet = Number.isFinite(waterLevel) ? waterLevel : -1e9;
-  for (let i = 0; i < srcP.length; i += 9) {
-    const ys = [srcP[i + 1], srcP[i + 4], srcP[i + 7]];
-    const drop = Math.max(ys[0], ys[1], ys[2]) - Math.min(ys[0], ys[1], ys[2]);
-    const mx = (srcP[i] + srcP[i + 3] + srcP[i + 6]) / 3;
-    const mz = (srcP[i + 2] + srcP[i + 5] + srcP[i + 8]) / 3;
-    const low = Math.min(ys[0], ys[1], ys[2]);
-    if (drop > 3.2 && low < wet + 4 && onBank(mx, mz, 16)) continue;
-    if (onBank(mx, mz, -4)) continue;
-    for (let k = 0; k < 9; k++) {
-      pos.push(srcP[i + k]);
-      nrm.push(srcN[i + k]);
-      col.push(srcC[i + k]);
-    }
-  }
-  return {
-    position: new Float32Array(pos),
-    normal: new Float32Array(nrm),
-    color: new Float32Array(col),
-  };
+// Tiles compiled by older code cannot be read. Every tile used to fail and
+// retry for ever behind a "loading failed, retrying" status; say once what
+// to do instead. Manifests from before the field was added hold version 3.
+export function checkTileVersion(manifest) {
+  const version = manifest.tileVersion ?? 3;
+  if (version === TILE_VERSION) return;
+  const error = new Error(`tile version ${version}, expected ${TILE_VERSION}`);
+  const command = manifest.id && manifest.id !== 'bund' ? `npm run compile -- --area=${manifest.id}` : 'npm run compile';
+  error.problem = [
+    '城市数据需要重新编译',
+    `这份数据是旧版代码编译的（瓦片格式 ${version}，现在的代码读取格式 ${TILE_VERSION}）。在项目目录运行 ${command}，然后刷新页面。`,
+  ];
+  throw error;
 }
 
 export async function loadCity(area, base) {
@@ -283,14 +184,107 @@ export async function loadCity(area, base) {
     if (!r.ok) throw new Error(`没有找到 ${area} 的 manifest`);
     return r.json();
   });
+  checkTileVersion(manifest);
   // The ~15 MB road graph is fetched and parsed by the traffic worker.
+  const get = (name) => fetch(`${root}${name}`).then((r) => {
+    if (!r.ok) throw new Error(`${name} 返回 ${r.status}`);
+    return r;
+  });
   const [terrainBuf, rails] = await Promise.all([
-    fetch(`${root}terrain.tile`).then((r) => r.arrayBuffer()),
-    fetch(`${root}rails.json`).then((r) => r.json()),
+    get('terrain.tile').then((r) => r.arrayBuffer()),
+    // The city stands without its railways.
+    get('rails.json').then((r) => r.json()).catch((error) => {
+      console.warn('No railways:', error);
+      return { lines: [] };
+    }),
   ]);
   // The stand-in skyline is optional; an older compile has none.
   const skyline = await fetch(`${root}skyline.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   return { manifest, terrain: decodeTerrain(terrainBuf), rails, skyline, root };
+}
+
+// Tiles are fetched and meshed by a small pool of workers. If workers are
+// unavailable the same code runs here, one tile per task.
+function createTileLoader(onTile, onFailed) {
+  const pool = [];
+  const owner = new Map();
+  let contextData = null;
+  let ctx = null;
+  let next = 0;
+
+  function retire(worker, event) {
+    const index = pool.indexOf(worker);
+    if (index < 0) return;
+    pool.splice(index, 1);
+    worker.terminate();
+    console.warn('Tile worker stopped:', event.message || event.type);
+    // Release only this worker's slots. The next view update reschedules
+    // still-wanted tiles on surviving workers or the main thread.
+    for (const [key, active] of owner) {
+      if (active !== worker) continue;
+      owner.delete(key);
+      onFailed(key, true, '');
+    }
+  }
+
+  try {
+    // Each worker holds a copy of the terrain grid for draping land.
+    const count = Math.max(1, Math.min(2, (globalThis.navigator?.hardwareConcurrency || 2) - 1));
+    for (let i = 0; i < count; i++) {
+      const worker = new Worker(new URL('./tileworker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = (event) => {
+        const msg = event.data;
+        if (owner.get(msg.key) !== worker) return;
+        owner.delete(msg.key);
+        if (msg.type === 'tile') onTile(msg.key, msg.result);
+        else onFailed(msg.key, msg.cancelled, msg.message);
+      };
+      worker.onerror = worker.onmessageerror = (event) => retire(worker, event);
+      pool.push(worker);
+    }
+  } catch (error) {
+    console.warn('Tile workers unavailable, meshing on the main thread:', error);
+    for (const worker of pool) worker.terminate();
+    pool.length = 0;
+  }
+  const local = new Map();
+  return {
+    init(city) {
+      contextData = city;
+      // Structured cloning already copies the terrain, leaving the original
+      // available for a late fallback if a worker fails to load.
+      for (const worker of pool) worker.postMessage({ type: 'init', ...city });
+    },
+    request(key, url) {
+      if (pool.length) {
+        const worker = pool[next++ % pool.length];
+        owner.set(key, worker);
+        worker.postMessage({ type: 'tile', key, url });
+        return;
+      }
+      ctx ??= tileContext(contextData);
+      const abort = new AbortController();
+      local.set(key, abort);
+      fetch(url, { signal: abort.signal })
+        .then((res) => {
+          if (!res.ok) throw new Error(`tile ${key} ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((buffer) => {
+          local.delete(key);
+          if (abort.signal.aborted) onFailed(key, true, '');
+          else onTile(key, buildTile(buffer, ctx));
+        })
+        .catch((error) => {
+          local.delete(key);
+          onFailed(key, error?.name === 'AbortError', String(error));
+        });
+    },
+    cancel(key) {
+      owner.get(key)?.postMessage({ type: 'cancel', key });
+      local.get(key)?.abort();
+    },
+  };
 }
 
 export function createStreamer({ scene, getView }) {
@@ -309,64 +303,60 @@ export function createStreamer({ scene, getView }) {
   let wetBelow = null;
   const loaded = new Map();
   const loading = new Set();
+  const retries = new Map();
+  // Wanted tiles not yet requested, nearest first.
+  let queue = [];
+  let wanted = new Set();
   const pickables = [];
   const clusters = createClusters(scene);
+  const collision = createCollisionIndex();
+  let tileRevision = 0;
   let known = new Set();
   let root = '';
   let grid = null;
-  let waterLevel = 0;
   let terrainMesh = null;
   let sheet = null;
-  let onBank = () => false;
   const signAtlas = { current: null };
-
-  function yAt(x, z, kind) {
-    if (kind === LAND.WATER) return waterLevel;
-    if (kind === LAND.PIER) return waterLevel + 1.35;
-    return sampleGrid(grid, x, z) + (kind === LAND.PLAZA ? 0.16 : 0.12);
-  }
 
   function meshTile(tile) {
     const group = new THREE.Group();
-    group.userData.buildings = tile.buildings.map((b) => ({
+    group.userData.buildings = tile.info.map((b) => ({
       name: b.name,
       kind: KIND_NAME[b.kind] || '建筑',
       storeys: b.storeys,
-      height: Math.max(0, b.topY - b.baseY),
+      height: b.height,
     }));
     // The meshes a distant block of tiles merges into one draw each.
     const parts = {
       building: null, land: null, road: null, water: null,
     };
     group.userData.parts = parts;
-    const built = buildBuildingGeometry(tile.buildings);
-    if (built.position.length) {
+    if (tile.building) {
+      const b = tile.building;
       const geo = new THREE.BufferGeometry();
-      setAttr(geo, 'position', built.position, 3);
-      setAttr(geo, 'normal', built.normal, 3);
-      setAttr(geo, 'color', built.color, 3);
-      setAttr(geo, 'aSeed', built.seed, 1);
-      setAttr(geo, 'aBase', built.base, 1);
-      setAttr(geo, 'aTop', built.top, 1);
-      setAttr(geo, 'aKind', built.kind, 1);
-      setAttr(geo, 'aId', built.id, 1);
-      setAttr(geo, 'aWall', built.wall, 3);
+      setAttr(geo, 'position', b.position, 3);
+      setAttr(geo, 'normal', b.normal, 3);
+      setAttr(geo, 'color', b.color, 3);
+      setAttr(geo, 'aSeed', b.aSeed, 1);
+      setAttr(geo, 'aBase', b.aBase, 1);
+      setAttr(geo, 'aTop', b.aTop, 1);
+      setAttr(geo, 'aKind', b.aKind, 1);
+      setAttr(geo, 'aId', b.aId, 1);
+      setAttr(geo, 'aWall', b.aWall, 3);
+      setBounds(geo, tile.bounds.building);
       const mesh = new THREE.Mesh(geo, buildingMat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.userData.buildings = group.userData.buildings;
       group.add(mesh);
-      pickables.push(mesh);
       parts.building = mesh;
     }
-    const opaque = tile.land.filter((f) => f.kind !== LAND.WATER);
-    const water = tile.land.filter((f) => f.kind === LAND.WATER);
-    const landGeo = stripBankDrape(buildLandGeometry(opaque, yAt), onBank, wetBelow ?? waterLevel);
-    if (landGeo.position.length) {
+    if (tile.land) {
       const geo = new THREE.BufferGeometry();
-      setAttr(geo, 'position', landGeo.position, 3);
-      setAttr(geo, 'normal', landGeo.normal, 3);
-      setAttr(geo, 'color', landGeo.color, 3);
+      setAttr(geo, 'position', tile.land.position, 3);
+      setAttr(geo, 'normal', tile.land.normal, 3);
+      setAttr(geo, 'color', tile.land.color, 3);
+      setBounds(geo, tile.bounds.land);
       const mesh = new THREE.Mesh(geo, groundMat);
       mesh.receiveShadow = true;
       mesh.layers.set(DETAIL_LAYER);
@@ -374,52 +364,47 @@ export function createStreamer({ scene, getView }) {
       parts.land = mesh;
     }
     // Ponds stand at their own level and reflect in their own mirror.
-    const ponds = water.filter((f) => Number.isFinite(f.level));
-    const river = water.filter((f) => !Number.isFinite(f.level));
     const pondList = [];
-    for (const pond of ponds) {
-      const pondGeo = buildLandGeometry([pond], () => pond.level);
-      if (!pondGeo.position.length) continue;
+    for (const pond of tile.ponds || []) {
       const geo = new THREE.BufferGeometry();
-      setAttr(geo, 'position', pondGeo.position, 3);
-      setAttr(geo, 'normal', pondGeo.normal, 3);
+      setAttr(geo, 'position', pond.position, 3);
+      setAttr(geo, 'normal', pond.normal, 3);
       const mesh = new THREE.Mesh(geo, pondMat);
       mesh.layers.set(WATER_LAYER);
       group.add(mesh);
-      const pts = pond.rings[0].points;
-      let sx = 0;
-      let sz = 0;
-      for (let i = 0; i < pts.length; i += 2) { sx += pts[i]; sz += pts[i + 1]; }
-      const n = Math.max(1, pts.length / 2);
-      pondList.push({ x: sx / n, z: sz / n, level: pond.level });
+      pondList.push({ x: pond.x, z: pond.z, level: pond.level });
     }
     group.userData.ponds = pondList;
-    const waterGeo = buildLandGeometry(river, yAt);
-    if (waterGeo.position.length) {
+    if (tile.water) {
       const geo = new THREE.BufferGeometry();
-      setAttr(geo, 'position', waterGeo.position, 3);
-      setAttr(geo, 'normal', waterGeo.normal, 3);
+      setAttr(geo, 'position', tile.water.position, 3);
+      setAttr(geo, 'normal', tile.water.normal, 3);
+      setBounds(geo, tile.bounds.water);
       const mesh = new THREE.Mesh(geo, waterMat);
       mesh.layers.set(WATER_LAYER);
       group.add(mesh);
       parts.water = mesh;
       group.userData.water = true;
     }
-    const roads = roadGeometry(tile.roads);
-    if (roads) {
-      const mesh = new THREE.Mesh(roads, roadMat);
+    if (tile.road) {
+      const r = tile.road;
+      const geo = new THREE.BufferGeometry();
+      setAttr(geo, 'position', r.position, 3);
+      setAttr(geo, 'aRoad', r.road, 2);
+      setAttr(geo, 'aCls', r.cls, 1);
+      setAttr(geo, 'aFlags', r.flags, 1);
+      setAttr(geo, 'normal', r.normal, 3);
+      geo.setIndex(new THREE.BufferAttribute(r.index, 1));
+      setBounds(geo, tile.bounds.road);
+      const mesh = new THREE.Mesh(geo, roadMat);
       mesh.receiveShadow = true;
       mesh.layers.set(DETAIL_LAYER);
       group.add(mesh);
       parts.road = mesh;
     }
-    const trees = tile.props.filter((p) => p.kind === PROP.TREE);
-    const lights = tile.props.filter((p) => p.kind === PROP.LIGHT);
-    const lamps = tile.props.filter((p) => p.kind === PROP.LAMP);
-    const signs = tile.props.filter((p) => p.kind === PROP.SIGN);
-    const neons = tile.props.filter((p) => p.kind === PROP.NEON);
-    const blocks = tile.props.filter((p) => p.kind === PROP.AC || p.kind === PROP.TANK || p.kind === PROP.PENTHOUSE || p.kind === PROP.PIER);
-    const cupolas = tile.props.filter((p) => p.kind === PROP.CUPOLA);
+    const {
+      trees, lights, lamps, signs, neons = [], cupolas,
+    } = tile.props;
     const tree = instanceProps(PROP.TREE, trees, treeGeometry(), treeMat);
     const treeFar = instanceProps(PROP.TREE, trees, treeGeometryFar(), treeMat);
     if (tree) group.add(tree);
@@ -449,7 +434,8 @@ export function createStreamer({ scene, getView }) {
     if (sign) group.add(sign);
     const neon = neonMesh(neons);
     if (neon) group.add(neon);
-    const blocksMesh = staticPropMesh(blocks);
+    const blocksMesh = staticPropMesh(tile.blocks);
+    if (blocksMesh) setBounds(blocksMesh.geometry, tile.bounds.blocks);
     if (blocksMesh) group.add(blocksMesh);
     const roofs = cupolaMesh(cupolas);
     if (roofs) group.add(roofs);
@@ -464,26 +450,54 @@ export function createStreamer({ scene, getView }) {
     return group;
   }
 
-  async function loadTile(key) {
-    if (loaded.has(key) || loading.has(key) || !known.has(key)) return;
-    loading.add(key);
-    try {
-      const res = await fetch(`${root}t_${key}.tile`);
-      if (!res.ok) throw new Error(`tile ${key} ${res.status}`);
-      const tile = decodeTile(await res.arrayBuffer());
-      if (!known.has(key)) return;
-      const group = meshTile(tile);
-      group.userData.key = key;
-      scene.add(group);
-      clusters.add(group, tile.tx, tile.tz);
-      skyline?.hide(key);
-      if (group.userData.pools) lampScene.add(group.userData.pools);
-      if (group.userData.water) waterCount += 1;
-      loaded.set(key, group);
-    } catch (error) {
-      console.warn(error);
-    } finally {
-      loading.delete(key);
+  function attach(key, tile) {
+    retries.delete(key);
+    loading.delete(key);
+    // The camera may have moved on while the tile was in flight.
+    if (!wanted.has(key) || loaded.has(key)) {
+      pump();
+      return;
+    }
+    const group = meshTile(tile);
+    group.userData.key = key;
+    applyDistance(group, getView().camera.position);
+    scene.add(group);
+    const building = group.userData.parts.building;
+    if (building) {
+      pickables.push(building);
+      collision.add(building);
+    }
+    clusters.add(group, tile.tx, tile.tz);
+    skyline?.hide(key);
+    if (group.userData.pools) lampScene.add(group.userData.pools);
+    if (group.userData.water) waterCount += 1;
+    loaded.set(key, group);
+    tileRevision++;
+    pump();
+  }
+
+  function failed(key, cancelled, message) {
+    loading.delete(key);
+    if (!cancelled && wanted.has(key)) {
+      // Retry from update(), without occupying a slot or keeping timers
+      // alive for tiles that have scrolled out of view.
+      const previous = retries.get(key);
+      const delay = previous ? Math.min(60000, previous.delay * 2) : 1000;
+      retries.set(key, { delay, at: performance.now() + delay });
+      // Once per tile: a broken server would otherwise log every retry.
+      if (!previous) console.warn(message);
+    }
+    pump();
+  }
+
+  const loader = createTileLoader(attach, failed);
+
+  function pump() {
+    while (loading.size < MAX_INFLIGHT && queue.length) {
+      const key = queue.shift();
+      if (loaded.has(key) || loading.has(key) || !wanted.has(key)) continue;
+      loading.add(key);
+      loader.request(key, new URL(`${root}t_${key}.tile`, location.href).href);
     }
   }
 
@@ -498,14 +512,39 @@ export function createStreamer({ scene, getView }) {
       group.userData.pools.dispose();
     }
     if (group.userData.water) waterCount -= 1;
+    const building = group.userData.parts.building;
+    if (building) {
+      collision.remove(building);
+      const i = pickables.indexOf(building);
+      if (i >= 0) pickables.splice(i, 1);
+    }
     group.traverse((obj) => {
-      if (obj.userData?.buildings) {
-        const i = pickables.indexOf(obj);
-        if (i >= 0) pickables.splice(i, 1);
-      }
+      // Instanced meshes own their per-instance buffers even when the
+      // geometry is shared; without this every streamed tile leaks them.
+      if (obj.isInstancedMesh) obj.dispose();
       if (obj.geometry && !obj.userData.sharedGeo && !obj.geometry.userData?.sharedGeo) obj.geometry.dispose();
     });
     loaded.delete(key);
+    tileRevision++;
+  }
+
+  // Props and tree crowns by distance from the eye.
+  function applyDistance(group, eye) {
+    const { cx, cz } = group.userData;
+    const flat = Math.hypot(eye.x - cx, eye.z - cz);
+    const dist = Math.hypot(flat, Math.max(0, eye.y));
+    // Each switch has 8% of slack, so a camera resting at a limit does not
+    // make props or detailed trees blink in and out.
+    const near = group.userData.near ? dist < PROP_RANGE * 1.08 : dist < PROP_RANGE;
+    if (near !== group.userData.near) {
+      group.userData.near = near;
+      for (const mesh of group.userData.props) mesh.visible = near;
+    }
+    const lod = group.userData.treeLod;
+    if (!lod?.near) return;
+    const far = lod.near.visible ? flat > 170 * 1.08 : flat > 170;
+    lod.near.visible = !far;
+    if (lod.far) lod.far.visible = far && dist < TREE_RANGE;
   }
 
   return {
@@ -515,14 +554,18 @@ export function createStreamer({ scene, getView }) {
     waterMat,
     headMat,
     get hasWater() { return waterCount > 0; },
+    collision,
+    get tileRevision() { return tileRevision; },
     get loadedCount() { return loaded.size; },
+    get loadingCount() { return loading.size + queue.length; },
     get total() { return known.size; },
+    // Tiles in view whose last load failed and that wait to retry.
+    get failingCount() { return retries.size; },
     pickables,
     async start(city, atlas) {
       root = city.root;
       grid = city.terrain;
-      waterLevel = city.manifest.waterLevel ?? sampleGrid(grid, 0, 0);
-      onBank = hardBankHash(embankmentSegments(city.manifest.embankments));
+      const waterLevel = city.manifest.waterLevel ?? sampleGrid(grid, 0, 0);
       known = new Set(city.manifest.tiles);
       signAtlas.current = atlas;
       skyline = createSkyline(city.skyline, (x, z) => tileKey(...tileOf(x, z)));
@@ -530,6 +573,7 @@ export function createStreamer({ scene, getView }) {
       // Cells carved into the channel are painted as river. That follows the
       // bed: the water surface rides metres above it, over low dry land too.
       wetBelow = city.manifest.riverBed != null ? city.manifest.riverBed + 1.75 : waterLevel;
+      loader.init({ grid, waterLevel, wetBelow, segments: embankmentSegments(city.manifest.embankments) });
       sheet = paintTerrain(terrainSheet(grid, wetBelow, city.manifest.embankments, city.skyline), null);
       terrainMesh = buildTerrainChunks(sheet, carpetMat);
       scene.add(terrainMesh);
@@ -538,9 +582,11 @@ export function createStreamer({ scene, getView }) {
         const models = mergeAcross(mergeChildren(createLandmarks(city.manifest.landmarks)), LOCAL_AXIS_MATERIALS);
         scene.add(models);
         this.landmarks = models;
+        for (const model of models.children) collision.add(model, { accelerate: true });
       }
       if (city.manifest.bridges?.length) {
-        scene.add(mergeChildren(createBridges(city.manifest.bridges)));
+        this.bridges = mergeChildren(createBridges(city.manifest.bridges));
+        scene.add(this.bridges);
       }
       if (city.manifest.embankments?.length) {
         scene.add(createEmbankments(city.manifest.embankments, grid, waterLevel));
@@ -551,10 +597,6 @@ export function createStreamer({ scene, getView }) {
     paintRoads(roads) {
       if (!sheet || !terrainMesh) return;
       repaintTerrain(terrainMesh, paintTerrain(sheet, roads).col);
-    },
-    syncNight(night) {
-      syncLandmarkNight(night);
-      syncBridgeNight(night);
     },
     update() {
       const { target, camera } = getView();
@@ -567,37 +609,43 @@ export function createStreamer({ scene, getView }) {
       // drop the north and south ends once they left a 420 m disc.
       const reach = Math.min(cap, Math.max(780, dist * 0.85, altitude > 400 ? altitude * 0.9 : 0));
       const want = new Set();
-      const cover = (x, z, radius) => {
+      // Loaded tiles stay until they are a tile beyond what is wanted. With
+      // one edge for both, panning a little back and forth over a tile
+      // boundary dropped and re-meshed a whole row each time.
+      const keep = new Set();
+      const cover = (set, x, z, radius) => {
         const [tx, tz] = tileOf(x, z);
         const r = Math.ceil(radius / TILE);
         for (let i = tx - r; i <= tx + r; i++) {
           for (let j = tz - r; j <= tz + r; j++) {
             const key = tileKey(i, j);
-            if (known.has(key)) want.add(key);
+            if (known.has(key)) set.add(key);
           }
         }
       };
-      cover(target.x, target.z, reach);
-      cover(camera.position.x, camera.position.z, reach * 0.65);
+      cover(want, target.x, target.z, reach);
+      cover(want, camera.position.x, camera.position.z, reach * 0.65);
+      cover(keep, target.x, target.z, reach + TILE);
+      cover(keep, camera.position.x, camera.position.z, reach * 0.65 + TILE);
+      wanted = want;
       if (terrainMesh) updateTerrainLod(terrainMesh, camera);
-      const eyeY = Math.max(0, camera.position.y);
-      for (const group of loaded.values()) {
-        const { cx, cz } = group.userData;
-        const flat = Math.hypot(camera.position.x - cx, camera.position.z - cz);
-        const dist = Math.hypot(flat, eyeY);
-        const near = dist < PROP_RANGE;
-        if (near !== group.userData.near) {
-          group.userData.near = near;
-          for (const mesh of group.userData.props) mesh.visible = near;
-        }
-        const lod = group.userData.treeLod;
-        if (!lod?.near) continue;
-        const far = flat > 170;
-        lod.near.visible = !far;
-        if (lod.far) lod.far.visible = far && dist < TREE_RANGE;
+      for (const group of loaded.values()) applyDistance(group, camera.position);
+      for (const key of [...loaded.keys()]) if (!keep.has(key)) unload(key);
+      for (const key of loading) if (!want.has(key)) loader.cancel(key);
+      for (const key of retries.keys()) if (!want.has(key)) retries.delete(key);
+      const now = performance.now();
+      // Nearest to what the camera looks at first, so the view fills in from the middle.
+      const order = [];
+      for (const key of want) {
+        if (loaded.has(key) || loading.has(key) || retries.get(key)?.at > now) continue;
+        const [tx, tz] = key.split('_').map(Number);
+        const dx = (tx + 0.5) * TILE - target.x;
+        const dz = (tz + 0.5) * TILE - target.z;
+        order.push([dx * dx + dz * dz, key]);
       }
-      for (const key of loaded.keys()) if (!want.has(key)) unload(key);
-      for (const key of want) loadTile(key);
+      order.sort((a, b) => a[0] - b[0]);
+      queue = order.map((item) => item[1]);
+      pump();
       clusters.update(camera.position);
     },
     // The level of the nearest pond within `range` of (x, z), or null.
