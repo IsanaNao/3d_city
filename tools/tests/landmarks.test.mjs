@@ -155,7 +155,7 @@ function planAngle(model, y0, y1) {
 test('jin mao steps inward and shanghai tapers and twists', () => {
   const jin = createLandmarks([{ id: 'jinmao', x: 0, z: 0, y: 0, h: 421, yaw: 0 }]).children[0];
   const base = vertexRadii(jin, 0, 50);
-  const crown = vertexRadii(jin, 300, 340);
+  const crown = vertexRadii(jin, 348, 373);
   assert.ok(base.maxR > crown.maxR * 1.7, `jin mao base ${base.maxR} vs crown ${crown.maxR}`);
   const mid = vertexRadii(jin, 140, 175);
   assert.ok(base.maxR > mid.maxR * 1.15, `jin mao setback missing, base ${base.maxR} mid ${mid.maxR}`);
@@ -179,9 +179,9 @@ test('swfc aperture is an inverted trapezoid under a flat roof', () => {
   model.updateMatrixWorld(true);
   const through = new THREE.Raycaster(new THREE.Vector3(0, 454, 80), new THREE.Vector3(0, 0, -1));
   assert.equal(through.intersectObject(model, true).length, 0, 'ray should pass through the aperture');
-  const narrow = new THREE.Raycaster(new THREE.Vector3(16, 440, 80), new THREE.Vector3(0, 0, -1));
+  const narrow = new THREE.Raycaster(new THREE.Vector3(26, 440, 80), new THREE.Vector3(0, 0, -1));
   assert.ok(narrow.intersectObject(model, true).length > 0, 'the bottom of the hole is the narrow end');
-  const wide = new THREE.Raycaster(new THREE.Vector3(18, 468, 80), new THREE.Vector3(0, 0, -1));
+  const wide = new THREE.Raycaster(new THREE.Vector3(26, 468, 80), new THREE.Vector3(0, 0, -1));
   assert.equal(wide.intersectObject(model, true).length, 0, 'the top of the hole is the wide end');
   const bridge = new THREE.Raycaster(new THREE.Vector3(0, 484, 80), new THREE.Vector3(0, 0, -1));
   assert.ok(bridge.intersectObject(model, true).length > 0, 'the bridge above the hole is solid');
@@ -214,6 +214,76 @@ test('swfc aperture is an inverted trapezoid under a flat roof', () => {
   const roofLo = Math.min(...roofY);
   const roofHi = Math.max(...roofY);
   assert.ok(roofHi - roofLo < 2.2, `roof is not a flat edge (${roofHi - roofLo})`);
+});
+
+test('pearl keeps all eleven spheres and a skywalk below the upper equator', () => {
+  const pearl = createLandmarks([{ id: 'pearl', x: 0, z: 0, y: 0, h: 468 }]).children[0];
+  const balls = pearl.children.filter((m) => m.geometry.type === 'SphereGeometry'
+    && m.userData.part);
+  assert.equal(balls.length, 11);
+  const legs = pearl.children.filter((m) => m.userData.part === 'leg');
+  for (const leg of legs) {
+    const joint = balls.find((m) => m.userData.part === 'leg-joint' && m.userData.angle === leg.userData.angle);
+    const center = joint.geometry.boundingSphere.center;
+    const axis = leg.geometry.parameters.path;
+    assert.ok(new THREE.Line3(axis.v1, axis.v2).closestPointToPoint(center, true,
+      new THREE.Vector3()).distanceTo(center) < 0.01);
+  }
+  const walk = partBox(pearl, 'skywalk');
+  assert.ok(walk.min.y > 263 && walk.max.y < 270 && walk.max.x > 21);
+});
+
+test('jin mao has projecting wings, a broad upper shaft and a cluster of pinnacles', () => {
+  const model = createLandmarks([{ id: 'jinmao', x: 0, z: 0, y: 0, h: 421 }]).children[0];
+  const depth = (x, y) => {
+    const ray = new THREE.Raycaster(new THREE.Vector3(x, y, 80), new THREE.Vector3(0, 0, -1));
+    return ray.intersectObject(model, true)[0].point.z;
+  };
+  assert.ok(depth(0, 25) > 44);
+  assert.ok(depth(15, 25) > 26 && depth(15, 25) < 28);
+  assert.ok(depth(0, 317) > 26 && depth(0, 317) < 28);
+  assert.equal(model.children.filter((m) => m.userData.part === 'pinnacle').length, 4);
+});
+
+test('shanghai curtain follows the full twist with a continuous sloping crown', () => {
+  const model = createLandmarks([{ id: 'shanghai', x: 0, z: 0, y: 0, h: 632 }]).children[0];
+  const curtain = model.children.find((m) => m.userData.part === 'curtain');
+  const { position, uv } = curtain.geometry.attributes;
+  const low = new Map();
+  const high = new Map();
+  for (let i = 0; i < position.count; i++) {
+    const p = new THREE.Vector3().fromBufferAttribute(position, i);
+    const u = uv.getX(i);
+    if (p.y === 0) low.set(u, p);
+    if (!high.has(u) || p.y > high.get(u).y) high.set(u, p);
+  }
+  const top = [...high.values()];
+  const [u, peak] = [...high].reduce((a, b) => a[1].y > b[1].y ? a : b);
+  const base = vertexRadii(model, 0, 1);
+  assert.ok(base.maxR > 53 && base.maxR < 57);
+  const bearing = (p) => Math.atan2(p.z, p.x);
+  assert.ok(Math.abs(bearing(peak) - bearing(low.get(u)) - 2 * Math.PI / 3) < 0.001);
+  assert.ok(Math.abs(Math.max(...top.map((p) => p.y)) - 632) < 0.01);
+  assert.ok(Math.abs(Math.min(...top.map((p) => p.y)) - 598) < 0.01);
+  assert.ok(top[0].distanceTo(top.at(-1)) < 0.001);
+});
+
+test('swfc retains the diagonal of the base as the cut faces widen', () => {
+  const model = createLandmarks([{ id: 'swfc', x: 0, z: 0, y: 0, h: 492 }]).children[0];
+  model.rotation.y = 0;
+  model.updateMatrixWorld(true);
+  const depth = (x, y) => {
+    const ray = new THREE.Raycaster(new THREE.Vector3(x, y, 80), new THREE.Vector3(0, 0, -1));
+    return ray.intersectObject(model, true)[0]?.point.z;
+  };
+  assert.ok(depth(0, 5) > 41);
+  assert.ok(depth(23, 5) < 20 && depth(23, 5) > 19);
+  assert.ok(depth(0, 400) < 21);
+  assert.ok(depth(0, 438) > 10);
+  assert.equal(depth(0, 440), undefined);
+  assert.equal(depth(0, 474), undefined);
+  assert.ok(depth(0, 476) > 7);
+  assert.equal(partBox(model, 'roof').max.y, 492);
 });
 
 test('pearl stands on a stepped circular plinth with stairs', () => {

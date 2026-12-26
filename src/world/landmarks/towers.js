@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cityUniforms } from '../materials.js';
-import { add, beaconMat, concrete, dark, extrudeUp, glassMaterial, tag, tube } from './common.js';
+import { add, beaconMat, concrete, dark, extrudeUp, glassMaterial, tag } from './common.js';
 
 // Lujiazui and North Bund towers: Shanghai Tower, SWFC, Jin Mao, White Magnolia.
 
@@ -34,27 +34,55 @@ swfcEdgeMat.onBeforeCompile = (shader) => {
 };
 swfcEdgeMat.customProgramCacheKey = () => 'lm-swfc-edge-2';
 const glassBlue = glassMaterial(0x9eb4c6);
-const shanghaiGlass = glassBlue.clone();
-shanghaiGlass.vertexColors = true;
-shanghaiGlass.onBeforeCompile = (shader, renderer) => {
-  glassBlue.onBeforeCompile(shader, renderer);
-  shader.fragmentShader = shader.fragmentShader.replace(
-    'totalEmissiveRadiance += vec3(1.0, 0.84, 0.6) * pane * on * warmth * uNight * 0.42;',
-    `float story = floor(vLm.y / 16.6);
-      float storyTint = 0.74 + 0.48 * fract(sin(story * 17.2) * 43758.5);
-      diffuseColor.rgb *= storyTint;
-      // Nine zones stacked about 61 m apart; the refuge and sky-lobby floors
-      // between them read as pale rings by day and soft light rings at night.
-      float zone = fract(vLm.y / 61.0);
-      float zoneBand = smoothstep(0.0, 0.012, zone) * (1.0 - smoothstep(0.045, 0.058, zone));
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.66, 0.7, 0.72), zoneBand * 0.75 * (1.0 - uNight));
-      totalEmissiveRadiance += vec3(0.78, 0.9, 1.0) * zoneBand * uNight * 0.55;
-      // Office light here is cool white.
-      totalEmissiveRadiance += vec3(0.86, 0.92, 1.0) * pane * on * warmth * uNight * 0.36 * vColor.rgb * storyTint * (1.0 - zoneBand);`,
-  );
+const shanghaiGlass = new THREE.MeshStandardMaterial({
+  color: 0x7794ad, metalness: 0.53, roughness: 0.21, side: THREE.DoubleSide,
+});
+shanghaiGlass.onBeforeCompile = (shader) => {
+  shader.uniforms.uNight = cityUniforms.uNight;
+  shader.uniforms.uCrown = { value: shanghaiCrownMat.emissive };
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec2 vSkin;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSkin = uv;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec2 vSkin;
+      uniform float uNight;
+      uniform vec3 uCrown;`)
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      // vSkin travels with the curtain wall, including the split in the crown.
+      float u = vSkin.x;
+      float y = vSkin.y;
+      float seam = min(u, 1.0 - u);
+      float recess = 1.0 - smoothstep(0.012, 0.026, seam);
+      float reveal = 1.0 - smoothstep(0.002, 0.008, abs(seam - 0.027));
+      vec2 cell = vec2(u * 144.0, y / 4.35);
+      vec2 fw = max(fwidth(cell), vec2(0.001));
+      vec2 edge = abs(fract(cell + 0.5) - 0.5);
+      vec2 frame = (1.0 - smoothstep(vec2(0.025, 0.056), vec2(0.05, 0.09) + fw * 0.4, edge))
+                 * (1.0 - smoothstep(vec2(0.3), vec2(0.95), fw));
+      float zone = abs(fract((y - 10.0) / 64.0 + 0.5) - 0.5) * 64.0;
+      float lobby = 1.0 - smoothstep(2.6, 3.8, zone);
+      float crown = smoothstep(553.0, 567.0, y);
+      float steel = max(frame.x * 0.58, reveal);
+      float shoulder = pow(0.5 + 0.5 * cos(18.84956 * u), 6.0);
+      vec3 pane = mix(vec3(0.095, 0.195, 0.30), vec3(0.35, 0.50, 0.60), u);
+      pane *= (1.0 + 0.68 * shoulder) * (1.0 - frame.y * 0.55) * (1.0 - lobby * 0.48);
+      diffuseColor.rgb = mix(pane, vec3(0.72, 0.82, 0.89), steel * 0.72);
+      diffuseColor.rgb *= 1.0 - 0.78 * recess;
+      float room = fract(sin(dot(floor(cell * vec2(0.5, 1.0)), vec2(12.99, 78.23))) * 43758.5);
+      float lit = mix(step(0.63, room), 0.37, smoothstep(0.45, 1.3, fw.y));
+      vec3 offices = vec3(0.84, 0.93, 1.0) * lit * (1.0 - frame.y) * 0.14;
+      // A sweep of light across the crown, bounded by the refuge floors.
+      float arc = 0.5 + 0.5 * cos(12.56637 * u + (y - 560.0) * 0.089);
+      vec3 lights = mix(offices, uCrown * (0.25 + 0.58 * arc), crown);
+      lights += vec3(0.56, 0.81, 1.0) * (0.18 * lobby + 0.46 * reveal);
+      // A soft blue helical wash behind the vertical fins, not a flat billboard.
+      float sweep = pow(0.5 + 0.5 * cos(18.84956 * u + 0.62), 8.0);
+      lights += vec3(0.035, 0.15, 0.36) * sweep * (1.0 - 0.65 * crown);
+      totalEmissiveRadiance += lights * uNight * (1.0 - recess);
+    `);
 };
-shanghaiGlass.customProgramCacheKey = () => 'lm-shanghai-glass-5';
-shanghaiGlass.side = THREE.DoubleSide;
+shanghaiGlass.customProgramCacheKey = () => 'lm-shanghai-skin-1';
 const glassSilver = glassMaterial(0xb7c3ce);
 glassBlue.side = THREE.DoubleSide;
 glassSilver.side = THREE.DoubleSide;
@@ -78,22 +106,20 @@ swfcGlass.onBeforeCompile = (shader) => {
       varying vec3 vSwfcW;
       varying vec3 vSwfcNw;`)
     .replace('#include <color_fragment>', `#include <color_fragment>
-      float along = abs(vSwfcN.z) > abs(vSwfcN.x) ? vSwfcL.x : vSwfcL.z;
-      if (abs(vSwfcN.y) > 0.65) along = vSwfcL.x;
-      float dist = distance(cameraPosition, vSwfcW);
-      float pitchX = mix(3.1, 9.0, smoothstep(280.0, 1200.0, dist));
-      float pitchY = mix(4.0, 11.0, smoothstep(280.0, 1200.0, dist));
-      vec2 cell = vec2(along / pitchX, vSwfcL.y / pitchY);
-      vec2 f = fract(cell);
-      float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-      float mullion = 1.0 - smoothstep(0.06, 0.16, edge);
-      vec3 pane = vec3(0.22, 0.34, 0.46);
-      vec3 bar = vec3(0.78, 0.82, 0.86);
+      // The four original planes are diagonal. The two cuts face +/-Z.
+      float cut = step(0.9, abs(vSwfcN.z));
+      float along = mix(vSwfcL.x * 1.414214, vSwfcL.x, cut);
+      vec2 cell = vec2(along / 1.65, vSwfcL.y / 4.2);
+      vec2 fw = max(fwidth(cell), vec2(0.001));
+      vec2 edge = abs(fract(cell + 0.5) - 0.5);
+      vec2 grid = (1.0 - smoothstep(vec2(0.018), vec2(0.04, 0.065) + fw * 0.36, edge))
+                * (1.0 - smoothstep(vec2(0.32), vec2(0.95), fw));
       vec3 V = normalize(cameraPosition - vSwfcW);
-      float fres = pow(1.0 - max(dot(normalize(vSwfcNw), V), 0.0), 2.2);
-      vec3 sky = mix(vec3(0.55, 0.68, 0.82), vec3(0.9, 0.94, 0.98), fres);
-      pane = mix(pane, sky, 0.42 + 0.4 * fres);
-      diffuseColor.rgb = mix(pane, bar, mullion * 0.9);
+      float fres = pow(max(0.0, 1.0 - abs(dot(normalize(vSwfcNw), V))), 2.2);
+      vec3 pane = mix(vec3(0.082, 0.155, 0.245), vec3(0.17, 0.35, 0.52), cut);
+      float belt = 1.0 - smoothstep(0.032, 0.046, abs(fract(vSwfcL.y / 50.4) - 0.5));
+      pane *= 1.0 - 0.34 * belt;
+      diffuseColor.rgb = mix(pane + 0.18 * fres, vec3(0.65, 0.77, 0.88), max(grid.x, grid.y) * 0.48);
     `)
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       float rowE = floor(vSwfcL.y / 4.2);
@@ -104,11 +130,17 @@ swfcGlass.onBeforeCompile = (shader) => {
       float roomE = fract(sin(dot(vec2(colE, rowE), vec2(12.99, 78.23))) * 43758.5);
       float onE = max(step(0.62, roomE), step(0.9, fract(sin(rowE * 12.9) * 43758.5)));
       float warmE = 0.75 + 0.5 * fract(roomE * 7.1);
-      totalEmissiveRadiance += vec3(1.0, 0.84, 0.6) * paneE * onE * warmE * uNight * 0.42;
-      totalEmissiveRadiance += vec3(0.5, 0.6, 0.75) * paneE * uNight * 0.03;
+      totalEmissiveRadiance += vec3(0.70, 0.86, 1.0) * mix(paneE * onE * warmE, 0.32, smoothstep(0.5, 1.25, fw.y)) * uNight * 0.26;
+      // Reflected blue uplight follows the horizontal fins on the cut faces.
+      float fins = mix(1.0 - smoothstep(0.046, 0.095 + 0.3 * fw.y, edge.y),
+                       0.18, smoothstep(0.3, 0.95, fw.y));
+      float wash = exp(-0.006 * along * along);
+      float bridge = 1.0 - smoothstep(2.2, 3.6, abs(vSwfcL.y - 478.0));
+      vec3 accent = vec3(0.055, 0.27, 0.64) * (0.38 + 0.62 * wash) * (0.12 + fins);
+      totalEmissiveRadiance += uNight * cut * (accent + vec3(0.45, 0.65, 0.86) * bridge);
     `);
 };
-swfcGlass.customProgramCacheKey = () => 'lm-swfc-glass-6';
+swfcGlass.customProgramCacheKey = () => 'lm-swfc-glass-7';
 // White Magnolia Plaza (Sinar Mas Centre, SOM 2017): a square plan with
 // rounded corners whose four faces bow outward, banded floor by floor with the
 // perforated metal light shelves SOM used for daylighting. Near the top the
@@ -133,7 +165,7 @@ function magnoliaRing(segs, half, bow, corner, y) {
     const r = half * r0 * (1 - corner * diag) + bow * face;
     pts.push(new THREE.Vector3(c * r, y, sn * r));
   }
-  // Same winding as ringPoints, which shellBetween and capRing expect.
+  // Winding for shellBetween and capRing.
   return pts;
 }
 
@@ -195,17 +227,6 @@ export function magnolia(h) {
   return g;
 }
 
-function ringPoints(segs, radius, twist, y, lobes) {
-  const pts = [];
-  for (let s = 0; s < segs; s++) {
-    const a = (s / segs) * Math.PI * 2;
-    const r = radius * (lobes ? 0.74 + 0.26 * Math.cos(3 * a) : 1);
-    const ang = a + twist;
-    pts.push(new THREE.Vector3(Math.cos(ang) * r, y, Math.sin(ang) * r));
-  }
-  return pts;
-}
-
 function shellBetween(group, a, b, mat, closed = true) {
   const geo = new THREE.BufferGeometry();
   const pos = [];
@@ -238,332 +259,145 @@ function capRing(group, ring, mat) {
   add(group, geo, mat);
 }
 
-// The notch is a recess in the same glass, a shade darker: not a black slit.
-const slotMat = new THREE.MeshStandardMaterial({ color: 0x55697a, metalness: 0.5, roughness: 0.22 });
-slotMat.side = THREE.DoubleSide;
-const ribMat = new THREE.MeshStandardMaterial({ color: 0xe7eef3, metalness: 0.48, roughness: 0.3 });
-ribMat.side = THREE.DoubleSide;
-
-// Gensler: equilateral triangle with tangential corner arcs, one notched vertex,
-// 120° linear twist, wide lower third, about 55% narrower at the crown.
-function shanghaiRing(segs, radius, twist, y) {
-  const pts = [];
-  for (let s = 0; s < segs; s++) {
-    const a = (s / segs) * Math.PI * 2;
-    let k = 0.76 + 0.24 * Math.cos(3 * a);
-    const raw = a > Math.PI ? a - Math.PI * 2 : a;
-    // A wide, deep groove on one vertex. Deep enough to break the silhouette,
-    // still above the flat faces so the plan ratio stays under 2.1.
-    const notch = Math.exp(-((raw / 0.38) ** 2));
-    k *= 1 - 0.46 * notch;
-    const ang = a + twist;
-    pts.push(new THREE.Vector3(Math.cos(ang) * radius * k, y, Math.sin(ang) * radius * k));
-  }
-  return pts;
-}
-
-function quadsMesh(group, quads, mat, colorOf) {
+function quadsMesh(group, quads, mat) {
   if (!quads.length) return;
   const geo = new THREE.BufferGeometry();
   const pos = [];
-  const col = [];
   const idx = [];
   for (let i = 0; i < quads.length; i += 4) {
     const base = pos.length / 3;
     for (let k = 0; k < 4; k++) {
       const p = quads[i + k];
       pos.push(p.x, p.y, p.z);
-      if (colorOf) {
-        const c = colorOf(p);
-        col.push(c, c, c);
-      }
     }
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  if (colorOf) geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geo.setIndex(idx);
   geo.computeVertexNormals();
   add(group, geo, mat);
 }
 
-// Wide dark groove that travels with the 120° twist, so the spiral still
-// reads when the tower is only a few pixels wide.
-function spiralShade(p, h, yScale) {
-  const t = p.y / (h * yScale);
-  const twist = Math.min(Math.max(t, 0), 0.9) * (120 * Math.PI / 180);
-  let a = Math.atan2(p.z, p.x) - twist;
-  a = Math.atan2(Math.sin(a), Math.cos(a));
-  const notch = Math.exp(-((Math.abs(a) / 0.62) ** 2));
-  return 1 - 0.3 * notch;
-}
-
+// The Bund footprint spans about 103 x 96 m, with a split on the SW corner.
+// A rounded triangle (first two harmonics) stays convex between its corners.
+// The narrow fold and the descending roof edge share the same angular seam.
 export function shanghai(h) {
   const g = new THREE.Group();
-  const segs = 72;
-  const steps = 70;
-  const yScale = 0.985;
-  let prev = null;
-  const glass = [];
-  const slot = [];
-  const rib = [];
-  const kindOf = (i) => {
-    const a = ((i + 0.5) / segs) * Math.PI * 2;
-    const raw = a > Math.PI ? a - Math.PI * 2 : a;
-    if (Math.abs(raw) < 0.46) return slot;
-    for (const v of [(2 * Math.PI) / 3, (4 * Math.PI) / 3]) {
-      let d = Math.abs(a - v);
-      d = Math.min(d, Math.PI * 2 - d);
-      if (d < 0.09) return rib;
-    }
-    return glass;
-  };
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    // Taper through the shaft, then a shoulder. The open crown is built
-    // afterwards as ribs, not a skinned needle.
-    const u = Math.min(t, 0.86) / 0.86;
-    const body = 1 - 0.5 * (u ** 1.22);
-    let profile = 1;
-    if (t > 0.86 && t <= 0.902) {
-      const s = (t - 0.86) / 0.042;
-      profile = 1 + 0.12 * Math.sin(Math.min(1, s) * Math.PI);
-    } else if (t > 0.902) {
-      break;
-    }
-    const y = t * h * yScale;
-    const twist = Math.min(t, 0.9) * (120 * Math.PI / 180);
-    const radius = 34 * body * profile;
-    const ring = shanghaiRing(segs, radius, twist, y);
-    if (prev) {
-      for (let s = 0; s < segs; s++) {
-        const s2 = (s + 1) % segs;
-        kindOf(s).push(prev[s], prev[s2], ring[s2], ring[s]);
+  const segs = 96;
+  const rows = 72;
+  const pos = [];
+  const uv = [];
+  const idx = [];
+  const scale = h / 632;
+  const roof = [];
+  const rim = [];
+  for (let j = 0; j <= rows; j++) {
+    const ring = [];
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const a = u * Math.PI * 2;
+      const edge = Math.min(u, 1 - u);
+      const fold = Math.exp(-((edge / 0.014) ** 2));
+      const top = i < 2 ? 598 + i * 17 : 632 - 34 * (i - 2) / (segs - 2);
+      const y = j <= 66 ? j * 8.75 : 577.5 + (top - 577.5) * (j - 66) / 6;
+      const t = y / 632;
+      const twist = -1.61 + (2 * Math.PI / 3) * t;
+      const radius = scale * 48.5 * (1 - 0.49 * t ** 1.18) * (1 - 0.32 * fold);
+      const p = new THREE.Vector3(
+        radius * (Math.cos(a + twist) + 0.15 * Math.cos(twist - 2 * a)),
+        y * scale,
+        radius * (Math.sin(a + twist) + 0.15 * Math.sin(twist - 2 * a)),
+      );
+      ring.push(p);
+      pos.push(p.x, p.y, p.z);
+      uv.push(u, y);
+      if (i && j) {
+        const k = j * (segs + 1) + i;
+        idx.push(k - segs - 2, k - 1, k, k - segs - 2, k, k - segs - 1);
       }
     }
-    if (t > 0.04 && t < 0.88 && i % 2 === 0) {
-      const ang = twist;
-      const rad = radius * 0.56;
-      const fin = new THREE.BoxGeometry(0.9, (h * yScale) / steps * 2.6, 5.2);
-      fin.rotateY(-ang);
-      fin.translate(Math.cos(ang) * rad, y, Math.sin(ang) * rad);
-      add(g, fin, slotMat);
-    }
-    prev = ring;
+    if (j === 66) roof.push(...ring.slice(0, -1));
+    if (j === rows) rim.push(...ring);
   }
-  quadsMesh(g, glass, shanghaiGlass, (p) => spiralShade(p, h, yScale));
-  quadsMesh(g, slot, slotMat);
-  quadsMesh(g, rib, ribMat);
-  // The crown is the outer curtain wall carried past the top floor as an open
-  // frame: it keeps the shaft's width instead of closing to a point, and its
-  // parapet climbs toward the notch, so the top reads as one sloped cut.
-  const ribCount = 30;
-  const crownT0 = 0.902;
-  const crownTwist = 0.9 * (120 * Math.PI / 180);
-  const topT = (raw) => 0.952 + 0.048 * ((1 + Math.cos(raw)) / 2) ** 1.6;
-  const ribAt = (a, t) => {
-    let kk = 0.76 + 0.24 * Math.cos(3 * a);
-    const raw = a > Math.PI ? a - Math.PI * 2 : a;
-    kk *= 1 - 0.46 * Math.exp(-((raw / 0.38) ** 2));
-    const s = (t - crownT0) / (1 - crownT0);
-    const radius = 34 * 0.5 * (1.0 - 0.07 * s) * kk;
-    const ang = a + crownTwist;
-    return new THREE.Vector3(Math.cos(ang) * radius, t * h * yScale, Math.sin(ang) * radius);
-  };
-  const tops = [];
-  for (let k = 0; k < ribCount; k++) {
-    const a = (k / ribCount) * Math.PI * 2;
-    const raw = a > Math.PI ? a - Math.PI * 2 : a;
-    const t1 = topT(raw);
-    tops.push(t1);
-    tube(g, [ribAt(a, crownT0), ribAt(a, (crownT0 + t1) / 2), ribAt(a, t1)], 0.55, shanghaiCrownMat, 'crown-rib');
-  }
-  // Hoops run only between ribs that reach them; the parapet follows the slope.
-  for (const t of [0.918, 0.934, 0.95, 0.966, 0.982]) {
-    for (let k = 0; k < ribCount; k++) {
-      const k2 = (k + 1) % ribCount;
-      if (tops[k] < t || tops[k2] < t) continue;
-      const a = (k / ribCount) * Math.PI * 2;
-      const a2 = (k2 / ribCount) * Math.PI * 2;
-      tube(g, [ribAt(a, t), ribAt(a2, t)], 0.36, shanghaiCrownMat, 'crown-hoop');
-    }
-  }
-  for (let k = 0; k < ribCount; k++) {
-    const k2 = (k + 1) % ribCount;
-    const a = (k / ribCount) * Math.PI * 2;
-    const a2 = (k2 / ribCount) * Math.PI * 2;
-    tube(g, [ribAt(a, tops[k]), ribAt(a2, tops[k2])], 0.5, shanghaiCrownMat, 'crown-parapet');
-  }
-  const lipT = 0.882;
-  const lipTwist = lipT * (120 * Math.PI / 180);
-  const lipY = lipT * h * yScale;
-  const lipInner = shanghaiRing(segs, 16.2, lipTwist, lipY);
-  const lipOuter = shanghaiRing(segs, 18.6, lipTwist, lipY + 0.4);
-  const lip = [];
-  for (let s = 0; s < segs; s++) {
-    const s2 = (s + 1) % segs;
-    lip.push(lipInner[s], lipInner[s2], lipOuter[s2], lipOuter[s]);
-  }
-  quadsMesh(g, lip, ribMat);
-  // Floor plates and a core, so the shaft is a building and not an empty skin.
-  for (let i = 2; i < steps; i += 4) {
-    const t = i / steps;
-    if (t > 0.84) break;
-    const u = t / 0.86;
-    const body = 1 - 0.5 * (u ** 1.22);
-    const y = t * h * yScale;
-    const deck = new THREE.CylinderGeometry(34 * body * 0.46, 34 * body * 0.46, 0.55, 18);
-    deck.translate(0, y, 0);
-    tag(add(g, deck, dark), 'interior');
-  }
-  const coreH = h * 0.8;
-  const core = new THREE.CylinderGeometry(5.2, 8.2, coreH, 10);
-  core.translate(0, coreH * 0.5, 0);
-  tag(add(g, core, dark), 'interior');
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  tag(add(g, geo, shanghaiGlass), 'curtain');
+  // Open crown above the last occupied floor.
+  capRing(g, roof, dark);
+  const lip = rim.map((p) => new THREE.Vector3(p.x * 0.96, p.y, p.z * 0.96));
+  shellBetween(g, rim, lip, shanghaiCrownMat, false);
   return g;
 }
 
-// KPF: a square shaft. Two opposite faces sweep inward from about a third of
-// the way up and finish on one long, flat roof edge with sharp corners.
-// The aperture is cut through those broad faces. It is an inverted trapezoid:
-// a horizontal sill, straight sides, and a wider horizontal head.
-function swfcSection(t) {
-  const w = 58 * (1 - 0.055 * Math.max(0, t - 0.12));
-  const arc0 = 0.3;
-  const roofD = 17.2;
-  let d = 58;
-  if (t > arc0) {
-    const u = (t - arc0) / (1 - arc0);
-    d = 58 + (roofD - 58) * (u ** 1.08);
-  }
-  // The crown is a true rectangle. A chamfer here reads as a bottle cap.
-  const chamfer = t > 0.76 ? 0 : Math.min(1.35, w * 0.03) * Math.min(1, Math.max(0, (t - 0.2) * 2.4));
-  return { w, d, chamfer };
-}
-
-function swfcRing(t, y) {
-  const { w, d, chamfer } = swfcSection(t);
-  const hw = w / 2;
-  const hd = d / 2;
-  const c = Math.min(chamfer, hw * 0.18, hd * 0.8);
-  return [
-    [-hw + c, hd], [hw - c, hd], [hw, hd - c], [hw, -hd + c],
-    [hw - c, -hd], [-hw + c, -hd], [-hw, -hd + c], [-hw, hd - c],
-  ].map(([x, z]) => new THREE.Vector3(x, y, z));
-}
-
+// KPF's two sweeping cuts clip opposite corners of a square, perpendicular
+// to the viewing axis through the portal. The other diagonal stays full width.
+// Heights and opening widths are estimates from the published elevations.
 export function swfc(h) {
   const g = new THREE.Group();
-  const yOf = (t) => t * h * 0.992;
-  // Sill and head are horizontal. The glass bridge above them is about a
-  // third of the opening, with a thin silver soffit, not a second tower.
-  const hole0 = 432 / (h * 0.992);
-  const hole1 = 476 / (h * 0.992);
-  const openHalf = (t) => {
-    const u = Math.min(1, Math.max(0, (t - hole0) / (hole1 - hole0)));
-    return 13.5 + (21.5 - 13.5) * u;
-  };
-  const ts = [0, hole0, hole1, 1];
-  for (let i = 1; i < 42; i++) ts.push(i / 42);
-  for (let i = 1; i < 10; i++) ts.push(hole0 + (hole1 - hole0) * i / 10);
-  ts.sort((a, b) => a - b);
-  const samples = [];
-  for (const t of ts) {
-    if (!samples.length || t - samples[samples.length - 1] > 1e-4) samples.push(t);
-  }
+  const scale = h / 492;
   const glass = [];
   const frame = [];
-  const push = (list, a, b, c, d) => list.push(a, b, c, d);
-  const wall = (list, a0, a1, b0, b1) => push(list, a0, a1, b1, b0);
-  for (let i = 0; i < samples.length - 1; i++) {
-    const t0 = samples[i];
-    const t1 = samples[i + 1];
-    const ringA = swfcRing(t0, yOf(t0));
-    const ringB = swfcRing(t1, yOf(t1));
-    for (const edge of [1, 2, 3, 5, 6, 7]) {
-      const e2 = (edge + 1) % 8;
-      wall(glass, ringA[edge], ringA[e2], ringB[edge], ringB[e2]);
-    }
-    const open = t0 >= hole0 - 1e-6 && t1 <= hole1 + 1e-6;
-    for (const face of [0, 4]) {
-      const a0 = ringA[face];
-      const a1 = ringA[(face + 1) % 8];
-      const b0 = ringB[face];
-      const b1 = ringB[(face + 1) % 8];
-      if (!open) {
-        wall(glass, a0, a1, b0, b1);
-        continue;
-      }
-      const jamb = (p0, p1, q0, q1, x0, x1, u0, u1) => {
-        const at = (p, q, x) => new THREE.Vector3(x, p.y, p.z + (q.z - p.z) * 0);
-        wall(frame, at(p0, p1, x0), at(p0, p1, x1), at(q0, q1, u0), at(q0, q1, u1));
+  const sill = 439;
+  const head = 475;
+  const roof = 490.5;
+  const depth = (y) => 41.8 - 35.2 * (y / roof) ** 2.15;
+  const span = (y) => 42.4 - depth(y);
+  const opening = (y) => 23.5 + 6 * (y - sill) / (head - sill);
+  const point = (x, y, z) => new THREE.Vector3(x, y, z).multiplyScalar(scale);
+  const levels = [0, sill, head, roof];
+  for (let i = 1; i < 48; i++) levels.push(i * roof / 48);
+  levels.sort((a, b) => a - b);
+  for (let i = 1; i < levels.length; i++) {
+    const a = levels[i - 1];
+    const b = levels[i];
+    const open = a >= sill && b <= head;
+    for (const side of [-1, 1]) {
+      const face = (x, y) => point(x, y, side * depth(y));
+      const wall = (list, left, right) => {
+        const quad = [face(left(a), a), face(right(a), a), face(right(b), b), face(left(b), b)];
+        list.push(...(side > 0 ? quad : quad.reverse()));
       };
-      const loA = Math.min(a0.x, a1.x);
-      const hiA = Math.max(a0.x, a1.x);
-      const loB = Math.min(b0.x, b1.x);
-      const hiB = Math.max(b0.x, b1.x);
-      const inLoA = Math.max(loA, -openHalf(t0));
-      const inHiA = Math.min(hiA, openHalf(t0));
-      const inLoB = Math.max(loB, -openHalf(t1));
-      const inHiB = Math.min(hiB, openHalf(t1));
-      if (inLoA >= inHiA - 0.2) {
-        wall(glass, a0, a1, b0, b1);
-        continue;
+      if (open) {
+        wall(glass, (y) => -span(y), (y) => -opening(y));
+        wall(glass, opening, span);
+        const inside = (y, sign) => point(side * opening(y), y, sign * depth(y));
+        frame.push(inside(a, -1), inside(a, 1), inside(b, 1), inside(b, -1));
+      } else {
+        wall(glass, (y) => -span(y), span);
       }
-      if (inLoA - loA > 0.15) jamb(a0, a1, b0, b1, loA, inLoA, loB, inLoB);
-      if (hiA - inHiA > 0.15) jamb(a0, a1, b0, b1, inHiA, hiA, inHiB, hiB);
+      // Continuous silver strips down the two curved arrises of each face.
+      for (const sign of [-1, 1]) {
+        const corner = (y) => point(sign * 42.4, y, 0);
+        const edge = (y) => face(sign * span(y), y);
+        const quad = [edge(a), corner(a), corner(b), edge(b)];
+        glass.push(...(side === sign ? quad : quad.reverse()));
+        const trim = (y, inset) => point(sign * (span(y) - inset), y, side * (depth(y) + 0.06));
+        frame.push(trim(a, 0), trim(a, 0.46), trim(b, 0.46), trim(b, 0));
+      }
     }
   }
-  const sillY = yOf(hole0);
-  const headY = yOf(hole1);
-  const sill = swfcSection(hole0);
-  const head = swfcSection(hole1);
-  const hz = (sec) => sec.d / 2;
-  const rim = (y, half, hd) => {
-    const p = (x, z) => new THREE.Vector3(x, y, z);
-    push(frame, p(-half, hd), p(half, hd), p(half, -hd), p(-half, -hd));
-  };
-  rim(sillY, openHalf(hole0), hz(sill));
-  rim(headY, openHalf(hole1), hz(head));
-  for (let i = 0; i < 10; i++) {
-    const t0 = hole0 + (hole1 - hole0) * i / 10;
-    const t1 = hole0 + (hole1 - hole0) * (i + 1) / 10;
-    const d0 = swfcSection(t0).d / 2;
-    const d1 = swfcSection(t1).d / 2;
-    const y0 = yOf(t0);
-    const y1 = yOf(t1);
-    for (const sign of [-1, 1]) {
-      const x0 = sign * openHalf(t0);
-      const x1 = sign * openHalf(t1);
-      const p = (x, y, z) => new THREE.Vector3(x, y, z);
-      wall(frame, p(x0, y0, d0), p(x0, y0, -d0), p(x1, y1, d1), p(x1, y1, -d1));
+  for (const y of [sill, head]) {
+    const x = opening(y);
+    const z = depth(y);
+    frame.push(point(-x, y, z), point(x, y, z), point(x, y, -z), point(-x, y, -z));
+    const dy = y === sill ? -0.75 : 0.75;
+    for (const side of [-1, 1]) {
+      const edgeZ = side * (z + 0.16);
+      frame.push(point(-x, y, edgeZ), point(x, y, edgeZ),
+        point(x, y + dy, edgeZ), point(-x, y + dy, edgeZ));
     }
   }
   quadsMesh(g, glass, swfcGlass);
   quadsMesh(g, frame, swfcEdgeMat);
-  // A thin slab, flush with the opening, so the sill is one horizontal line.
-  const sillBar = new THREE.BoxGeometry(openHalf(hole0) * 2, 2.2, sill.d * 0.96);
-  sillBar.translate(0, sillY - 1.1, 0);
-  tag(add(g, sillBar, swfcEdgeMat), 'swfc-sill');
-  const soffitH = 1.5;
-  const soffit = new THREE.BoxGeometry(openHalf(hole1) * 2, soffitH, Math.max(14, head.d * 0.94));
-  soffit.translate(0, headY + soffitH / 2, 0);
-  tag(add(g, soffit, swfcEdgeMat), 'swfc-lintel');
-  const crown = swfcSection(1);
-  const roof = new THREE.BoxGeometry(crown.w, 1.5, crown.d);
-  roof.translate(0, yOf(1) + 0.75, 0);
-  add(g, roof, swfcEdgeMat);
-  for (let i = 1; i < 9; i++) {
-    const t = i / 9;
-    if (t > hole0 - 0.03 && t < hole1 + 0.05) continue;
-    const sec = swfcSection(t);
-    const slab = new THREE.BoxGeometry(sec.w * 0.9, 0.55, sec.d * 0.9);
-    slab.translate(0, yOf(t), 0);
-    tag(add(g, slab, dark), 'interior');
-  }
-  const core = new THREE.BoxGeometry(9, yOf(hole0 * 0.92), 9);
-  core.translate(0, yOf(hole0 * 0.46), 0);
-  tag(add(g, core, dark), 'interior');
+  const x = span(roof);
+  const z = depth(roof);
+  const outline = [[-42.4, 0], [-x, z], [x, z], [42.4, 0], [x, -z], [-x, -z]];
+  const shape = new THREE.Shape(outline.map(([px, pz]) => new THREE.Vector2(px * scale, -pz * scale)));
+  const lid = extrudeUp(shape, 1.5 * scale).translate(0, roof * scale, 0);
+  tag(add(g, lid, swfcEdgeMat), 'roof');
   return g;
 }
 
@@ -575,16 +409,17 @@ function jinmaoMaterial() {
     shader.uniforms.uNight = cityUniforms.uNight;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vGrid;\nvarying vec3 vLm;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGrid = uv;\nvLm = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGrid = uv;\nvLm = position;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying vec2 vGrid;\nvarying vec3 vLm;')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        float fu = fract(vGrid.x * 9.0);
+        float fu = fract(vGrid.x);
         float fv = fract(vLm.y / 4.2);
         float edge = min(min(fu, 1.0 - fu), min(fv, 1.0 - fv));
-        float frame = 1.0 - smoothstep(0.07, 0.16, edge);
+        float frame = mix(1.0 - smoothstep(0.04, 0.10, edge), 0.24,
+                          smoothstep(0.32, 0.92, fwidth(vGrid.x)));
         vec3 metal = vec3(0.78, 0.81, 0.84);
-        vec3 glass = vec3(0.38, 0.50, 0.60);
+        vec3 glass = vec3(0.105, 0.16, 0.225);
         diffuseColor.rgb = mix(glass, metal, frame);
         float tier = floor(vLm.y / 18.0);
         diffuseColor.rgb *= 0.78 + 0.4 * fract(sin(tier * 13.7) * 43758.5);
@@ -592,14 +427,14 @@ function jinmaoMaterial() {
         diffuseColor.rgb *= mix(1.0, 0.22, uNight);
         float pane = 1.0 - frame;
         float row = floor(vLm.y / 4.2);
-        float col = floor(vGrid.x * 9.0);
+        float col = floor(vGrid.x);
         float on = step(0.66, fract(sin(row * 12.1 + col * 7.7) * 43758.5));
         // Cool silver flood on the lattice, warm windows, gold only on the crown.
         // Night: floodlights on each setback ledge wash the tier above it, so
         // every tier is brightest at its foot and fades upward. The metal
         // grid catches most of it; the glass stays darker with a few rooms lit.
         float rise = clamp(vGrid.y, 0.0, 1.0);
-        float wash = 0.1 + 0.55 * pow(1.0 - rise, 1.8);
+        float wash = 0.07 + 0.46 * pow(1.0 - rise, 1.8);
         vec3 flood = vec3(1.0, 0.84, 0.6);
         totalEmissiveRadiance += flood * wash * (0.3 + 0.7 * frame) * uNight;
         totalEmissiveRadiance += vec3(1.0, 0.8, 0.55) * pane * on * uNight * 0.06;
@@ -607,7 +442,7 @@ function jinmaoMaterial() {
         totalEmissiveRadiance += vec3(1.0, 0.76, 0.32) * crown * uNight * (0.35 + frame * 0.6);
       `);
   };
-  jinGrid.customProgramCacheKey = () => 'lm-jin-grid-9';
+  jinGrid.customProgramCacheKey = () => 'lm-jin-grid-10';
   return jinGrid;
 }
 
@@ -621,7 +456,8 @@ function shellGrid(group, a, b, mat) {
     const i2 = (i + 1) % n;
     const base = pos.length / 3;
     for (const p of [a[i], b[i], b[i2], a[i2]]) pos.push(p.x, p.y, p.z);
-    uv.push(0, 0, 0, 1, 1, 1, 1, 0);
+    const bays = Math.max(1, Math.round(a[i].distanceTo(a[i2]) / 1.65));
+    uv.push(0, 0, 0, 1, bays, 1, bays, 0);
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -655,52 +491,67 @@ function jinmaoSteel() {
   return jinSteel;
 }
 
+// SOM's tower has four projecting bays. Preserve the 20-corner cross seen
+// in the footprint, with small bevels on the exposed tips of the wings.
+function jinRing(width, reach, y) {
+  const ring = [];
+  const half = width * 0.34;
+  const bevel = half * 0.18;
+  for (let side = 0; side < 4; side++) {
+    for (const [x, z] of [[reach, -half + bevel], [reach, half - bevel],
+      [reach - bevel, half], [width, half], [width, width],
+      [half, width], [half, reach - bevel]]) {
+      ring.push(new THREE.Vector3(x, y, z).applyAxisAngle(UP, -side * Math.PI / 2));
+    }
+  }
+  return ring;
+}
+const UP = new THREE.Vector3(0, 1, 0);
+
 export function jinmao(h) {
   const g = new THREE.Group();
   const s = h / 420.5;
-  // SOM: 88 floors in 16 segments. Each office segment drops by 1/8 of the
-  // 16-story base (2 floors) until the 8-story hotel; the crown then steps
-  // down to level 88. Roof 385.5 m, spire 35 m, on the 420.5 m tower.
-  const floor = (385.5 * s) / 88;
-  const segments = [16, 14, 12, 10, 8, 6, 4, 5, 4, 3, 2, 2, 1, 1];
-  let y = 0;
-  let radius = 32 * s;
+  // Approximate setback heights, core half-width and projection in metres.
+  // The wings retreat first; the last plant floors form a stepped lantern.
+  const tiers = [
+    [0, 27, 46], [69, 26.4, 42], [128, 25.8, 38], [179, 25.2, 35],
+    [222, 24.4, 32], [257, 23.6, 30], [283, 22.8, 28.5], [301, 21.5, 27],
+    [320, 20.6, 25.5], [336, 19.6, 24], [348, 18, 22], [358, 16, 20],
+    [366, 13, 16.5], [373, 10, 13], [379, 7.5, 10], [385.5, 5, 6.5],
+  ];
   const grid = jinmaoMaterial();
-  const twist = Math.PI / 8;
-  segments.forEach((stories, i) => {
-    const tierH = stories * floor;
-    const next = radius * (i < 7 ? 0.88 : 0.78);
-    const lower = ringPoints(8, radius, twist, y, false);
-    const neck = ringPoints(8, radius, twist, y + tierH * 0.84, false);
-    const lip = ringPoints(8, radius * 1.045, twist, y + tierH * 0.92, false);
-    const shelf = ringPoints(8, next, twist, y + tierH, false);
-    shellGrid(g, lower, neck, grid);
-    shellBetween(g, neck, lip, jinmaoSteel());
-    shellBetween(g, lip, shelf, jinmaoSteel());
-    for (let k = 0; k < lower.length; k++) {
-      const p = lower[k];
-      const len = Math.hypot(p.x, p.z) || 1;
-      const ox = p.x / len;
-      const oz = p.z / len;
-      const fin = new THREE.BoxGeometry(0.55 * s, tierH * 0.96, 1.35 * s);
-      fin.rotateY(Math.atan2(ox, oz));
-      fin.translate(p.x + ox * 0.7 * s, y + tierH * 0.48, p.z + oz * 0.7 * s);
-      add(g, fin, jinmaoSteel());
+  const steel = jinmaoSteel();
+  for (let i = 1; i < tiers.length; i++) {
+    const [base, width, reach] = tiers[i - 1];
+    const [top, nextWidth, nextReach] = tiers[i];
+    const ledge = Math.min(1.7, (top - base) * 0.16);
+    const start = jinRing(width * s, reach * s, base * s);
+    const neck = jinRing(width * s, reach * s, (top - ledge) * s);
+    const lip = jinRing((width + 0.55) * s, (reach + 0.55) * s, (top - 0.45) * s);
+    const shelf = jinRing(nextWidth * s, nextReach * s, top * s);
+    shellGrid(g, start, neck, grid);
+    shellBetween(g, neck, lip, steel);
+    shellBetween(g, lip, shelf, steel);
+    // Eight vertical silver piers bracket the blue glass bays.
+    for (let k = 0; k < start.length; k += 7) {
+      for (const p of [start[k], start[k + 1]]) {
+        const fin = new THREE.BoxGeometry(1.05 * s, (top - base) * s, 1.05 * s);
+        fin.translate(p.x, (base + top) * s / 2, p.z);
+        add(g, fin, steel);
+      }
     }
-    if (i === 0) capRing(g, lower, dark);
-    const deck = shelf.map((p) => new THREE.Vector3(p.x * 0.9, p.y - 0.2, p.z * 0.9));
-    capRing(g, deck, dark);
-    y += tierH;
-    radius = next;
-  });
-  const core = new THREE.CylinderGeometry(3.2 * s, 7.5 * s, Math.max(y, 1), 8);
-  core.translate(0, y * 0.5, 0);
-  add(g, core, dark);
-  const spireH = Math.max(8 * s, h - y);
-  const spire = new THREE.CylinderGeometry(0.28 * s, Math.max(radius * 0.92, 0.7), spireH, 8);
-  spire.rotateY(-twist);
-  spire.translate(0, y + spireH / 2, 0);
+    if (i === tiers.length - 1) capRing(g, shelf, jinSpireMat);
+  }
+  // The central aerial rises above a cluster of short satellite pinnacles.
+  for (let k = 0; k < 4; k++) {
+    const a = k * Math.PI / 2;
+    const finial = new THREE.CylinderGeometry(0.18 * s, 1.18 * s, 18 * s, 8);
+    finial.translate(8.5 * s * Math.cos(a), 387 * s, 8.5 * s * Math.sin(a));
+    tag(add(g, finial, jinSpireMat), 'pinnacle');
+  }
+  const spire = new THREE.CylinderGeometry(0.23 * s, 1.65 * s, 35 * s, 8);
+  spire.translate(0, 403 * s, 0);
   tag(add(g, spire, jinSpireMat), 'spire');
-  add(g, new THREE.SphereGeometry(0.55 * s, 8, 6).translate(0, h, 0), beaconMat);
+  add(g, new THREE.SphereGeometry(0.5 * s, 8, 6).translate(0, h - 0.5 * s, 0), beaconMat);
   return g;
 }
