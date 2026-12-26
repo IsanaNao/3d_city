@@ -10,9 +10,11 @@ import { sampleGrid } from './terrain.js';
 import { decodeTile } from './tileformat.js';
 
 // Context shared by every tile of a city: the terrain grid, the river level
-// and the flood-wall segments.
-export function tileContext({ grid, waterLevel, segments }) {
-  const wet = Number.isFinite(waterLevel) ? waterLevel : -1e9;
+// and the flood-wall segments. `wetBelow` is where the carved channel counts
+// as river (from the bed, see streamer start); it defaults to the water level.
+export function tileContext({ grid, waterLevel, wetBelow, segments }) {
+  const wetLevel = Number.isFinite(wetBelow) ? wetBelow : waterLevel;
+  const wet = Number.isFinite(wetLevel) ? wetLevel : -1e9;
   const yAt = (x, z, kind) => {
     if (kind === LAND.WATER) return waterLevel;
     if (kind === LAND.PIER) return waterLevel + 1.35;
@@ -148,6 +150,7 @@ const PROP_GROUPS = {
   lights: [PROP.LIGHT],
   lamps: [PROP.LAMP],
   signs: [PROP.SIGN],
+  neons: [PROP.NEON],
   blocks: [PROP.AC, PROP.TANK, PROP.PENTHOUSE, PROP.PIER],
   cupolas: [PROP.CUPOLA],
 };
@@ -163,7 +166,7 @@ export function buildTile(buffer, ctx) {
     height: Math.max(0, b.topY - b.baseY),
   }));
   const out = {
-    tx: tile.tx, tz: tile.tz, info, building: null, land: null, water: null, road: null, props: {},
+    tx: tile.tx, tz: tile.tz, info, building: null, land: null, water: null, ponds: [], road: null, props: {},
   };
   const built = buildBuildingGeometry(tile.buildings);
   if (built.position.length) {
@@ -183,7 +186,22 @@ export function buildTile(buffer, ctx) {
   const water = tile.land.filter((f) => f.kind === LAND.WATER);
   const land = stripBankDrape(buildLandGeometry(opaque, ctx.yAt), ctx.onBank, ctx.wet);
   if (land.position.length) out.land = land;
-  const wet = buildLandGeometry(water, ctx.yAt);
+  // Ponds stand at their own level and reflect in their own mirror.
+  for (const pond of water) {
+    if (!Number.isFinite(pond.level)) continue;
+    const geo = buildLandGeometry([pond], () => pond.level);
+    if (!geo.position.length) continue;
+    const pts = pond.rings[0].points;
+    let sx = 0;
+    let sz = 0;
+    for (let i = 0; i < pts.length; i += 2) { sx += pts[i]; sz += pts[i + 1]; }
+    const n = Math.max(1, pts.length / 2);
+    out.ponds.push({
+      position: float32(geo.position), normal: float32(geo.normal), x: sx / n, z: sz / n, level: pond.level,
+    });
+  }
+  const river = water.filter((f) => !Number.isFinite(f.level));
+  const wet = buildLandGeometry(river, ctx.yAt);
   if (wet.position.length) out.water = { position: float32(wet.position), normal: float32(wet.normal) };
   out.road = roadArrays(tile.roads);
   for (const [name, kinds] of Object.entries(PROP_GROUPS)) {
@@ -201,7 +219,7 @@ export function buildTile(buffer, ctx) {
 
 export function tileTransferables(result) {
   const list = [];
-  for (const part of [result.building, result.land, result.water, result.road, result.blocks]) {
+  for (const part of [result.building, result.land, result.water, result.road, result.blocks, ...(result.ponds || [])]) {
     if (!part) continue;
     for (const array of Object.values(part)) {
       if (ArrayBuffer.isView(array) && !list.includes(array.buffer)) list.push(array.buffer);

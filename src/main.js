@@ -1,18 +1,21 @@
 import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { duskHaze, formatHour, shanghaiClock, sunVector } from './shared/sun.js';
+import { duskHaze, formatHour, lightShow, shanghaiClock, sunVector } from './shared/sun.js';
 import { advanceShow } from './shared/show.js';
 import { syncLandmarkNight, syncPearlShow } from './world/landmarks.js';
-import { BUND_CROWD, CENTRED_CROWD, boatPose, createBoats, inBundFrame, stepBoats } from './sim/crowd.js';
+import {
+  BUND_CROWD, CENTRED_CROWD, boatPose, createBoats, createPromenade, inBundFrame, personPose, shopStreetLanes, stepBoats, stepCrowd,
+} from './sim/crowd.js';
 import { createTrains, prepareLines, stepTrains, trainPoses } from './sim/trains.js';
-import { cityUniforms, createSkyMaterial, makeSignAtlas } from './world/materials.js';
+import { cityUniforms, createSkyMaterial, makeSignAtlas, pondMirrorUniforms } from './world/materials.js';
 import { Environment, installSkyLight } from './world/environment.js';
 import { createPost } from './world/post.js';
 import { LampLight, lampWarmScene } from './world/lamplight.js';
 import {
   DETAIL_LAYER, VIEW_CLIP, WaterMirror, WATER_LAYER,
 } from './world/mirror.js';
+import { createOutskirts, outskirtsLayout, riverRibbon, traceRiverExit } from './world/outskirts.js';
 import { createStreamer, loadCity } from './world/streamer.js';
 import { createKeyboard } from './app/keyboard.js';
 import { showProblem } from './app/problem.js';
@@ -22,11 +25,11 @@ import { createQualityGovernor } from './app/quality.js';
 import { warmShaders } from './app/warmup.js';
 import { createStreets } from './app/streets.js';
 import { syncBridgeNight } from './world/bridges.js';
-import { syncEmbankmentNight } from './world/embankment.js';
+import { promenadeLanes, syncEmbankmentNight } from './world/embankment.js';
 import { loadPhotoTextures } from './world/textures.js';
-import { signMaterial } from './world/props.js';
+import { neonMaterial, signMaterial } from './world/props.js';
 import {
-  WAKE_LAYER, createBoatFleet, createTrainMesh, setVehicleMatrix,
+  WAKE_LAYER, createBoatFleet, createCruiseFleet, createPersonFleet, createTrainMesh, pantsPaint, setVehicleMatrix, shirtPaint,
 } from './world/vehicles.js';
 
 const base = import.meta.env.BASE_URL;
@@ -84,6 +87,9 @@ const lampLight = new LampLight(renderer);
 renderer.clippingPlanes = VIEW_CLIP;
 const mirror = new WaterMirror(renderer);
 mirror.enabled = params.get('mirror') !== '0';
+// A second mirror for a garden pond near the camera (Yuyuan's lake).
+const pondMirror = new WaterMirror(renderer, pondMirrorUniforms);
+pondMirror.enabled = mirror.enabled;
 let motionHold = 0;
 let motionOn = false;
 let shadowRevision = -1;
@@ -106,6 +112,7 @@ function applyResolution() {
   post.setSize(window.innerWidth, window.innerHeight);
   post.setInteractive(motionOn);
   mirror.scale = motionOn ? 0.5 : 1;
+  pondMirror.scale = motionOn ? 0.5 : 1;
 }
 if (params.has('clouds')) cityUniforms.uCloudCover.value = Number(params.get('clouds')) || 0;
 
@@ -114,14 +121,20 @@ sky.frustumCulled = false;
 sky.renderOrder = -1;
 scene.add(sky);
 // Beyond the area: plain ground in the grey of unbuilt land, out to the horizon haze.
-const beyond = new THREE.Mesh(
-  new THREE.CircleGeometry(30000, 64).rotateX(-Math.PI / 2),
-  new THREE.MeshStandardMaterial({ color: 0x8a8a86, roughness: 0.95 }),
-);
+// The city goes on past the compiled area: the plane wears the same city
+// carpet as the far terrain, so the horizon is streets, not a grey disc.
+const beyondGeo = new THREE.CircleGeometry(30000, 64).rotateX(-Math.PI / 2);
+beyondGeo.setAttribute('color', new THREE.Float32BufferAttribute(
+  new Float32Array(beyondGeo.getAttribute('position').count * 3).fill(0.5), 3));
+const beyond = new THREE.Mesh(beyondGeo, new THREE.MeshStandardMaterial({ color: 0x8a8a86, roughness: 0.95 }));
 beyond.receiveShadow = true;
 scene.add(beyond);
 let waterLevel = 0;
 const skyPreset = params.get('sky') || '';
+// ?show=1 runs the riverfront towers' light show at any hour, ?show=0 never;
+// otherwise it follows the evening clock. The checkbox below only plays or
+// pauses the animation.
+const showPin = params.get('show') === '1' ? 'on' : params.get('show') === '0' ? 'off' : '';
 const showScheme = document.querySelector('#show-scheme');
 showScheme.value = params.get('pearl') || '';
 if (!showScheme.value) showScheme.value = '';
@@ -139,6 +152,7 @@ const hazeFog = new THREE.Color(0.86, 0.78, 0.74);
 
 const signAtlas = makeSignAtlas();
 const signsMat = signMaterial(signAtlas);
+const neonMat = neonMaterial();
 // ?time=abc used to stop the start-up with NaN everywhere; -3 read as "-3:00".
 const askedHour = Number.parseFloat(params.get('time'));
 let hour = Number.isFinite(askedHour) ? ((askedHour % 24) + 24) % 24 : 10.5;
@@ -172,8 +186,12 @@ const streamer = createStreamer({
   getView: () => ({ target: controls.target, camera }),
 });
 
+let strollers = null;
+let strollerMesh = null;
+let strollerSlots = null;
 let boats = null;
 let boatMesh = null;
+let cruiseMesh = null;
 let trainMesh = null;
 let trainList = [];
 let running = false;
@@ -195,6 +213,7 @@ function applyTime() {
   cityUniforms.uHaze.value = haze;
   if (haze > 0) env.fogColor.lerp(hazeFog, haze * 0.6);
   syncPearlShow(hour, showScheme.value);
+  cityUniforms.uLightShow.value = lightShow(hour, showPin);
   cityUniforms.uSkyGain.value = 1 / env.exposure;
   const night = env.night;
   if (streamer.headMat) streamer.headMat.emissiveIntensity = night * 4;
@@ -202,8 +221,13 @@ function applyTime() {
   syncBridgeNight(night);
   syncEmbankmentNight(night);
   signsMat.emissiveIntensity = 0.15 + night * 0.9;
+  neonMat.emissiveIntensity = 0.3 + night * 2.2;
   streets.setNight(night);
   if (boatMesh) boatMesh.lampMat.emissiveIntensity = 0.2 + night * 2.4;
+  if (cruiseMesh) {
+    cruiseMesh.winMat.emissiveIntensity = night * 1.1;
+    cruiseMesh.trimMat.emissiveIntensity = 0.03 + night * 2.2;
+  }
   if (trainMesh) trainMesh.windows.material.emissiveIntensity = night * 1.2;
   clockEl.textContent = dateLabel + formatHour(hour);
   // Screen readers would read the slider as "10.5".
@@ -276,6 +300,41 @@ function showBuilding(hit) {
   showCard(info.name || '未命名建筑', `${info.kind} · ${info.storeys} 层 · 约 ${Math.round(info.height)} 米`);
 }
 
+// Promenade strollers live on the main thread: a few thousand, stepped here,
+// packed like the street crowd so only the ones near the camera are drawn.
+const STROLLER_RANGE = 650;
+const _paint = new THREE.Color();
+function packStrollers() {
+  if (!strollerSlots) strollerSlots = new Int32Array(strollers.people.length).fill(-1);
+  const eye = camera.position;
+  let n = 0;
+  let repaint = false;
+  for (let i = 0; i < strollers.people.length; i++) {
+    const pose = personPose(strollers.people[i]);
+    const dx = pose.x - eye.x;
+    const dy = pose.y - eye.y;
+    const dz = pose.z - eye.z;
+    if (dx * dx + dy * dy + dz * dz > STROLLER_RANGE * STROLLER_RANGE) continue;
+    const y = pose.y + pose.bob;
+    setVehicleMatrix(strollerMesh.mesh, n, strollerMesh.dummy, pose.x, y, pose.z, pose.dx, pose.dz);
+    strollerMesh.legs.setMatrixAt(n, strollerMesh.dummy.matrix);
+    strollerMesh.heads.setMatrixAt(n, strollerMesh.dummy.matrix);
+    if (strollerSlots[n] !== i) {
+      strollerSlots[n] = i;
+      strollerMesh.mesh.setColorAt(n, shirtPaint(i + 7, _paint));
+      strollerMesh.legs.setColorAt(n, pantsPaint(i + 3, _paint));
+      repaint = true;
+    }
+    n += 1;
+  }
+  strollerMesh.mesh.count = strollerMesh.legs.count = strollerMesh.heads.count = n;
+  for (const mesh of [strollerMesh.mesh, strollerMesh.legs, strollerMesh.heads]) mesh.instanceMatrix.needsUpdate = true;
+  if (repaint) {
+    strollerMesh.mesh.instanceColor.needsUpdate = true;
+    strollerMesh.legs.instanceColor.needsUpdate = true;
+  }
+}
+
 // Manifests from before presets were compiled in: the Bund area.
 function presetsFor(bounds) {
   const cx = (bounds.minX + bounds.maxX) / 2;
@@ -333,6 +392,27 @@ async function boot() {
   const presets = (city.manifest.presets?.length ? city.manifest.presets : presetsFor(city.manifest.bounds).map(([id, name, position, target]) => ({
     id, name, position, target,
   })));
+  // The Bund faces east, so it is in its own shadow all afternoon; films shoot
+  // it in the morning from the Lujiazui bank. This view sets the clock too.
+  const customs = city.manifest.landmarks?.find((item) => item.id === 'customs');
+  if (customs) {
+    presets.push({
+      id: 'bundmorning',
+      name: '外滩清晨',
+      position: [customs.x + 540, 24, customs.z - 100],
+      target: [customs.x - 20, customs.y + 20, customs.z - 190],
+      hour: 8.5,
+    });
+  }
+  const applyPreset = (preset) => {
+    flyTo(preset.position, preset.target);
+    if (preset.hour != null) {
+      followClock = false;
+      hour = preset.hour;
+      timeInput.value = String(hour);
+      applySun();
+    }
+  };
   const wanted = params.get('view');
   const initial = presets.find((item) => item.id === wanted) || presets[0] || city.manifest.view;
   const triple = (key) => {
@@ -341,26 +421,60 @@ async function boot() {
   };
   const cam = triple('cam');
   if (cam) flyTo(cam, triple('look') || initial.target);
-  else if (initial?.position) flyTo(initial.position, initial.target);
+  else if (initial?.position) {
+    flyTo(initial.position, initial.target);
+    // An explicit ?time= wins over the view's own hour.
+    if (initial.hour != null && !params.has('time') && !params.has('night')) applyPreset(initial);
+  }
   for (const preset of presets) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = preset.name;
-    button.addEventListener('click', () => flyTo(preset.position, preset.target));
+    button.addEventListener('click', () => applyPreset(preset));
     presetHost.appendChild(button);
   }
 
   await streamer.start(city, signAtlas);
+  beyond.material = streamer.carpetMat;
   waterLevel = city.manifest.waterLevel ?? streamer.heightAt(0, 0);
   let lowest = Infinity;
   for (const h of city.terrain.heights) if (h < lowest) lowest = h;
   beyond.position.y = Math.min(waterLevel, lowest) - 1.5;
+  // A skyline of plain blocks past the compiled area, kept off the Huangpu,
+  // whose course is traced to the edge and carried on as a strip of water.
+  const bounds = city.manifest.bounds;
+  const river = city.manifest.riverCenter || [];
+  const isWet = (x, z) => streamer.heightAt(x, z) < waterLevel + 0.2;
+  const rivers = river.length > 4 && params.get('outskirts') !== '0'
+    ? [traceRiverExit(river[0], river[3], isWet, bounds), traceRiverExit(river.at(-1), river.at(-4), isWet, bounds)]
+    : [];
+  if (bounds && params.get('outskirts') !== '0') {
+    scene.add(createOutskirts(outskirtsLayout(bounds, rivers), beyond.position.y));
+    const ribbon = new THREE.Mesh(riverRibbon(rivers, waterLevel - 0.05), streamer.carpetMat);
+    ribbon.name = 'outskirts-river';
+    scene.add(ribbon);
+  }
 
+  strollers = createPromenade([
+    ...promenadeLanes(city.manifest.embankments, city.terrain, waterLevel),
+    ...shopStreetLanes(city.manifest.shopStreets, (x, z) => streamer.heightAt(x, z)),
+  ], { count: 3400 });
+  if (strollers.people.length) {
+    strollerMesh = createPersonFleet(strollers.people.length);
+    scene.add(strollerMesh.mesh, strollerMesh.legs, strollerMesh.heads);
+  }
   boats = createBoats(waterLevel, city.manifest.riverCenter, {
     overWater: (x, z) => streamer.heightAt(x, z) < waterLevel - 0.2,
   });
+  // Launches and cruise boats are separate fleets; every boat keeps a wake.
   boatMesh = createBoatFleet(boats.length);
+  boatMesh.body.count = boatMesh.glass.count = boatMesh.lamps.count = boats.filter((b) => !b.cruise).length;
   scene.add(boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake);
+  const cruising = boats.filter((b) => b.cruise).length;
+  if (cruising) {
+    cruiseMesh = createCruiseFleet(cruising);
+    scene.add(cruiseMesh.body, cruiseMesh.windows, cruiseMesh.trim);
+  }
   const lines = prepareLines(city.rails);
   trainList = createTrains(lines);
   if (trainList.length) {
@@ -527,18 +641,39 @@ renderer.setAnimationLoop(() => {
     const simStep = !motionOn || (frame & 1) === 0;
     if (trafficOn && simStep) streets.request(simDt);
     if (boats && trafficOn) stepBoats(boats, dt);
+    if (strollerMesh) {
+      if (trafficOn && simStep) stepCrowd(strollers, simDt);
+      if (simStep) packStrollers();
+    }
     if (trainsOn) stepTrains(trainList, dt);
     streets.pack(camera.position);
     if (boatMesh && boats) {
-      const meshes = [boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake];
+      let launch = 0;
+      let cruise = 0;
       for (let i = 0; i < boats.length; i++) {
-        const pose = boatPose(boats[i], _pose);
-        const boatScale = (0.78 + (i % 5) * 0.11) * pose.fade;
-        // One matrix per boat, shared by its four parts.
-        setVehicleMatrix(boatMesh.body, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
-        for (let k = 1; k < meshes.length; k++) meshes[k].setMatrixAt(i, boatMesh.dummy.matrix);
+        const boat = boats[i];
+        const pose = boatPose(boat, _pose);
+        if (boat.cruise && cruiseMesh) {
+          const s = (0.9 + (cruise % 3) * 0.08) * pose.fade;
+          // One matrix per boat, shared by its parts.
+          setVehicleMatrix(cruiseMesh.body, cruise, cruiseMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, s);
+          cruiseMesh.windows.setMatrixAt(cruise, cruiseMesh.dummy.matrix);
+          cruiseMesh.trim.setMatrixAt(cruise, cruiseMesh.dummy.matrix);
+          setVehicleMatrix(boatMesh.wake, i, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, 2.2 * s);
+          cruise += 1;
+          continue;
+        }
+        const boatScale = (0.78 + (launch % 5) * 0.11) * pose.fade;
+        setVehicleMatrix(boatMesh.body, launch, boatMesh.dummy, pose.x, pose.y, pose.z, pose.dx, pose.dz, boatScale);
+        boatMesh.glass.setMatrixAt(launch, boatMesh.dummy.matrix);
+        boatMesh.lamps.setMatrixAt(launch, boatMesh.dummy.matrix);
+        boatMesh.wake.setMatrixAt(i, boatMesh.dummy.matrix);
+        launch += 1;
       }
-      for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
+      if (cruiseMesh) {
+        for (const mesh of [cruiseMesh.body, cruiseMesh.windows, cruiseMesh.trim]) mesh.instanceMatrix.needsUpdate = true;
+      }
+      for (const mesh of [boatMesh.body, boatMesh.glass, boatMesh.lamps, boatMesh.wake]) mesh.instanceMatrix.needsUpdate = true;
     }
     if (trainMesh) {
       let cursor = 0;
@@ -577,8 +712,9 @@ renderer.setAnimationLoop(() => {
   }
   if (!motionOn || (frame & 1) === 0) lampLight.update(controls.target, camera.position, env.night);
   mirror.update(scene, camera, running && streamer.hasWater ? waterLevel : null);
+  pondMirror.update(scene, camera, running ? streamer.nearestPond(camera.position.x, camera.position.z) : null);
   post.render(dt);
   frame += 1;
 });
 
-window.__app = { scene, camera, controls, renderer, env, post, streamer, lampLight, mirror, cityUniforms, flyTo };
+window.__app = { scene, camera, controls, renderer, env, post, streamer, lampLight, mirror, pondMirror, cityUniforms, flyTo, packStrollers: () => strollerMesh && packStrollers() };

@@ -7,18 +7,19 @@ import { KIND_NAME, PROP } from '../shared/kinds.js';
 import { decodeTerrain, sampleGrid } from '../shared/terrain.js';
 import { VERSION as TILE_VERSION } from '../shared/tileformat.js';
 import { buildTile, tileContext } from '../shared/tilebuild.js';
-import { createBuildingMaterial, createGroundMaterial, createRoadMaterial, createWaterMaterial } from './materials.js';
+import { createBuildingMaterial, createGroundMaterial, createRoadMaterial, createWaterMaterial, pondMirrorUniforms } from './materials.js';
 import { lampPools, lampScene } from './lamplight.js';
 import { DETAIL_LAYER, WATER_LAYER } from './mirror.js';
 import { createBridges } from './bridges.js';
 import { createEmbankments } from './embankment.js';
-import { createLandmarks } from './landmarks.js';
-import { mergeChildren } from './merge.js';
+import { LOCAL_AXIS_MATERIALS, createLandmarks } from './landmarks.js';
+import { mergeAcross, mergeChildren } from './merge.js';
 import { createCollisionIndex } from './collision.js';
 import { createClusters } from './clusters.js';
+import { createSkyline } from './outskirts.js';
 import { buildTerrainChunks, repaintTerrain, updateTerrainLod } from './terrainlod.js';
 import {
-  cupolaMesh, instanceProps, lampGeometries, lampHeadMaterial, signMesh, signalGeometry, staticPropMesh, treeGeometry, treeGeometryFar,
+  cupolaMesh, instanceProps, lampGeometries, lampHeadMaterial, neonMesh, signMesh, signalGeometry, staticPropMesh, treeGeometry, treeGeometryFar,
 } from './props.js';
 
 // Beyond these distances (metres from the eye to the tile centre) the small
@@ -48,6 +49,24 @@ function blockHash(ix, iz) {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 
+// Each skyline box as a segment down its long axis, as wide as half its
+// short side: enough to tell a courtyard from open ground.
+function buildingSegments(skyline) {
+  const out = [];
+  const b = skyline?.boxes;
+  const stride = skyline?.stride || 8;
+  if (!b) return out;
+  for (let k = 0; k + stride <= b.length; k += stride) {
+    const [x, z, len, wid, ang] = [b[k], b[k + 1], b[k + 2], b[k + 3], b[k + 4]];
+    const long = len >= wid;
+    const half = (long ? len : wid) / 2 - (long ? wid : len) / 2;
+    const ux = long ? Math.cos(ang) : -Math.sin(ang);
+    const uz = long ? -Math.sin(ang) : -Math.cos(ang);
+    out.push({ ax: x - ux * half, az: z - uz * half, bx: x + ux * half, bz: z + uz * half, width: Math.min(len, wid) / 2 });
+  }
+  return out;
+}
+
 function roadSegments(roads) {
   const out = [];
   // From the traffic worker: a flat ax az bx bz buffer.
@@ -63,11 +82,12 @@ function roadSegments(roads) {
 // The terrain sheet: positions now, colours painted by paintTerrain. The
 // first paint runs before roads.json has arrived; a second one adds the
 // pavement beside the carriageways once it has.
-function terrainSheet(grid, waterLevel, embankments) {
+function terrainSheet(grid, waterLevel, embankments, skyline) {
   const { originX, originZ, step, cols, rows, heights } = grid;
   const segments = embankmentSegments(embankments);
   const onPromenade = hardBankHash(segments);
   const bank = distanceField(grid, segments, 4, new Float32Array(cols * rows).fill(1e9));
+  const nearBuilding = distanceField(grid, buildingSegments(skyline), 40, new Float32Array(cols * rows).fill(60));
   const pos = new Float32Array(cols * rows * 3);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -87,7 +107,7 @@ function terrainSheet(grid, waterLevel, embankments) {
     return !onPromenade(mx, mz, 10);
   };
   return {
-    grid, pos, col: new Float32Array(cols * rows * 3), bank, cols, rows, step, keepCell,
+    grid, pos, col: new Float32Array(cols * rows * 3), bank, nearBuilding, cols, rows, step, keepCell,
     wet: Number.isFinite(waterLevel) ? waterLevel : -1e9,
   };
 }
@@ -95,7 +115,7 @@ function terrainSheet(grid, waterLevel, embankments) {
 // Bare terrain used to be one grey. Paint pavement beside carriageways and a
 // patchwork of turf and yards in the blocks; parks and plazas still overlay it.
 function paintTerrain(sheet, roads) {
-  const { grid, pos, col, bank, wet } = sheet;
+  const { grid, pos, col, bank, nearBuilding, wet } = sheet;
   // The traffic worker sends this field with its first reply. Measuring it
   // here took a large share of a frame on a city-sized grid.
   const nearRoad = roads?.nearRoad?.length === grid.cols * grid.rows ? roads.nearRoad : roadNearField(grid, roadSegments(roads));
@@ -117,11 +137,24 @@ function paintTerrain(sheet, roads) {
       cr = 0.5 + 0.08 * t;
       cg = 0.48 + 0.08 * t;
       cb = 0.45 + 0.06 * t;
+    } else if (nearBuilding[i] > 26) {
+      // Open ground away from any building: the lawns between estate slabs,
+      // verges and vacant lots. Mostly scrubby turf, some bare earth, and
+      // only the odd car park, rather than acres of paving.
+      const h = blockHash(Math.floor(x / 40) + 7, Math.floor(z / 40) - 3);
+      if (h < 0.45) { cr = 0.4; cg = 0.5; cb = 0.31; }
+      else if (h < 0.7) { cr = 0.47; cg = 0.53; cb = 0.36; }
+      else if (h < 0.85) { cr = 0.52; cg = 0.45; cb = 0.33; }
+      else { cr = 0.56; cg = 0.55; cb = 0.51; }
     } else {
+      // Inner Shanghai is mostly paved: courtyards, car parks and lanes, with
+      // some turf. Real parks and greens come from OSM polygons on top.
       const h = blockHash(Math.floor(x / 32), Math.floor(z / 32));
-      if (h < 0.58) { cr = 0.38; cg = 0.5; cb = 0.3; }
-      else if (h < 0.82) { cr = 0.62; cg = 0.6; cb = 0.54; }
-      else { cr = 0.46; cg = 0.52; cb = 0.36; }
+      if (h < 0.2) { cr = 0.38; cg = 0.5; cb = 0.3; }
+      else if (h < 0.3) { cr = 0.46; cg = 0.52; cb = 0.36; }
+      else if (h < 0.7) { cr = 0.6; cg = 0.58; cb = 0.53; }
+      else if (h < 0.9) { cr = 0.52; cg = 0.51; cb = 0.48; }
+      else { cr = 0.66; cg = 0.62; cb = 0.55; }
     }
     col[i * 3] = cr * shade;
     col[i * 3 + 1] = cg * shade;
@@ -165,7 +198,9 @@ export async function loadCity(area, base) {
       return { lines: [] };
     }),
   ]);
-  return { manifest, terrain: decodeTerrain(terrainBuf), rails, root };
+  // The stand-in skyline is optional; an older compile has none.
+  const skyline = await fetch(`${root}skyline.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  return { manifest, terrain: decodeTerrain(terrainBuf), rails, skyline, root };
 }
 
 // Tiles are fetched and meshed by a small pool of workers. If workers are
@@ -256,12 +291,16 @@ export function createStreamer({ scene, getView }) {
   const buildingMat = createBuildingMaterial();
   const roadMat = createRoadMaterial();
   const waterMat = createWaterMaterial();
+  const pondMat = createWaterMaterial(pondMirrorUniforms);
   const groundMat = createGroundMaterial();
+  const carpetMat = createGroundMaterial({ carpet: true });
   const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 });
   const signalMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25 });
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x3c4148, roughness: 0.5, metalness: 0.5 });
   const headMat = lampHeadMaterial();
   let waterCount = 0;
+  let skyline = null;
+  let wetBelow = null;
   const loaded = new Map();
   const loading = new Set();
   const retries = new Map();
@@ -324,6 +363,18 @@ export function createStreamer({ scene, getView }) {
       group.add(mesh);
       parts.land = mesh;
     }
+    // Ponds stand at their own level and reflect in their own mirror.
+    const pondList = [];
+    for (const pond of tile.ponds || []) {
+      const geo = new THREE.BufferGeometry();
+      setAttr(geo, 'position', pond.position, 3);
+      setAttr(geo, 'normal', pond.normal, 3);
+      const mesh = new THREE.Mesh(geo, pondMat);
+      mesh.layers.set(WATER_LAYER);
+      group.add(mesh);
+      pondList.push({ x: pond.x, z: pond.z, level: pond.level });
+    }
+    group.userData.ponds = pondList;
     if (tile.water) {
       const geo = new THREE.BufferGeometry();
       setAttr(geo, 'position', tile.water.position, 3);
@@ -352,7 +403,7 @@ export function createStreamer({ scene, getView }) {
       parts.road = mesh;
     }
     const {
-      trees, lights, lamps, signs, cupolas,
+      trees, lights, lamps, signs, neons = [], cupolas,
     } = tile.props;
     const tree = instanceProps(PROP.TREE, trees, treeGeometry(), treeMat);
     const treeFar = instanceProps(PROP.TREE, trees, treeGeometryFar(), treeMat);
@@ -381,6 +432,8 @@ export function createStreamer({ scene, getView }) {
     group.userData.pools = lampPools(lamps);
     const sign = signMesh(signs, signAtlas.current);
     if (sign) group.add(sign);
+    const neon = neonMesh(neons);
+    if (neon) group.add(neon);
     const blocksMesh = staticPropMesh(tile.blocks);
     if (blocksMesh) setBounds(blocksMesh.geometry, tile.bounds.blocks);
     if (blocksMesh) group.add(blocksMesh);
@@ -388,9 +441,9 @@ export function createStreamer({ scene, getView }) {
     if (roofs) group.add(roofs);
     // Street furniture is a few pixels past a kilometre and never reads in
     // the river; it stays out of the mirror and drops out with distance.
-    const props = [tree, treeFar, signals, poles, heads, sign, blocksMesh, roofs].filter(Boolean);
+    const props = [tree, treeFar, signals, poles, heads, sign, neon, blocksMesh, roofs].filter(Boolean);
     for (const mesh of props) mesh.layers.set(DETAIL_LAYER);
-    group.userData.props = [signals, poles, heads, sign, blocksMesh, roofs].filter(Boolean);
+    group.userData.props = [signals, poles, heads, sign, neon, blocksMesh, roofs].filter(Boolean);
     group.userData.cx = (tile.tx + 0.5) * TILE;
     group.userData.cz = (tile.tz + 0.5) * TILE;
     group.userData.near = true;
@@ -415,6 +468,7 @@ export function createStreamer({ scene, getView }) {
       collision.add(building);
     }
     clusters.add(group, tile.tx, tile.tz);
+    skyline?.hide(key);
     if (group.userData.pools) lampScene.add(group.userData.pools);
     if (group.userData.water) waterCount += 1;
     loaded.set(key, group);
@@ -452,6 +506,7 @@ export function createStreamer({ scene, getView }) {
     if (!group) return;
     scene.remove(group);
     clusters.remove(group);
+    skyline?.show(key);
     if (group.userData.pools) {
       lampScene.remove(group.userData.pools);
       group.userData.pools.dispose();
@@ -494,6 +549,7 @@ export function createStreamer({ scene, getView }) {
 
   return {
     buildingMat,
+    carpetMat,
     roadMat,
     waterMat,
     headMat,
@@ -512,13 +568,18 @@ export function createStreamer({ scene, getView }) {
       const waterLevel = city.manifest.waterLevel ?? sampleGrid(grid, 0, 0);
       known = new Set(city.manifest.tiles);
       signAtlas.current = atlas;
-      loader.init({ grid, waterLevel, segments: embankmentSegments(city.manifest.embankments) });
-      sheet = paintTerrain(terrainSheet(grid, waterLevel, city.manifest.embankments), null);
-      terrainMesh = buildTerrainChunks(sheet, groundMat);
+      skyline = createSkyline(city.skyline, (x, z) => tileKey(...tileOf(x, z)));
+      if (skyline) scene.add(skyline.mesh);
+      // Cells carved into the channel are painted as river. That follows the
+      // bed: the water surface rides metres above it, over low dry land too.
+      wetBelow = city.manifest.riverBed != null ? city.manifest.riverBed + 1.75 : waterLevel;
+      loader.init({ grid, waterLevel, wetBelow, segments: embankmentSegments(city.manifest.embankments) });
+      sheet = paintTerrain(terrainSheet(grid, wetBelow, city.manifest.embankments, city.skyline), null);
+      terrainMesh = buildTerrainChunks(sheet, carpetMat);
       scene.add(terrainMesh);
       this.update();
       if (city.manifest.landmarks?.length) {
-        const models = mergeChildren(createLandmarks(city.manifest.landmarks));
+        const models = mergeAcross(mergeChildren(createLandmarks(city.manifest.landmarks)), LOCAL_AXIS_MATERIALS);
         scene.add(models);
         this.landmarks = models;
         for (const model of models.children) collision.add(model, { accelerate: true });
@@ -586,6 +647,18 @@ export function createStreamer({ scene, getView }) {
       queue = order.map((item) => item[1]);
       pump();
       clusters.update(camera.position);
+    },
+    // The level of the nearest pond within `range` of (x, z), or null.
+    nearestPond(x, z, range = 600) {
+      let best = null;
+      let bestD = range;
+      for (const group of loaded.values()) {
+        for (const pond of group.userData.ponds || []) {
+          const d = Math.hypot(pond.x - x, pond.z - z);
+          if (d < bestD) { bestD = d; best = pond.level; }
+        }
+      }
+      return best;
     },
     heightAt(x, z) {
       return grid ? sampleGrid(grid, x, z) : 0;

@@ -28,12 +28,12 @@ function mergeable(obj) {
 // materials; one draw per material keeps the same pixels at a fraction of the
 // calls. Geometry is baked into the model's own frame, so shaders that read
 // object-space `position` still see metres, and the merged parts frustum-cull.
-export function mergeModel(model) {
+export function mergeModel(model, skip = null) {
   model.updateMatrixWorld(true);
   _inv.copy(model.matrixWorld).invert();
   const buckets = new Map();
   model.traverse((obj) => {
-    if (obj === model || !mergeable(obj)) return;
+    if (obj === model || !mergeable(obj) || skip?.has(obj.material)) return;
     const key = bucketKey(obj);
     let list = buckets.get(key);
     if (!list) { list = []; buckets.set(key, list); }
@@ -74,5 +74,14 @@ export function mergeModel(model) {
 
 export function mergeChildren(root) {
   for (const model of [...root.children]) mergeModel(model);
+  return root;
+}
+
+// After each model is merged, the Bund's twenty stone buildings still draw
+// once per model per material. Merging across models into the group's own
+// frame brings that down to one draw per material for the whole set. Shaders
+// that read object-space axes (the SWFC skin) are left per model in `skip`.
+export function mergeAcross(root, skip = null) {
+  mergeModel(root, skip);
   return root;
 }

@@ -199,19 +199,24 @@ stayMat.onBeforeCompile = (shader) => {
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vAlong;')
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-      // One lamp every 4 m along the stay. When lamps shrink below a pixel the
+      // One lamp every 6 m along the stay. When lamps shrink below a pixel the
       // string averages to a steady line instead of shimmering.
-      float cell = vAlong / 4.0;
+      float cell = vAlong / 6.0;
       float fw = fwidth(cell);
       float lamp = 1.0 - smoothstep(0.08, 0.08 + max(fw, 0.04), abs(fract(cell) - 0.5));
       float far = smoothstep(0.25, 0.8, fw);
-      float glow = mix(0.2 + 1.6 * lamp, 0.32, far);
+      // From across the river a fan of 128 strings reads as a solid curtain,
+      // so the far average is kept low: a fan, not a sheet.
+      float glow = mix(0.12 + 1.4 * lamp, 0.14, far);
       totalEmissiveRadiance += vec3(1.0, 0.97, 0.9) * glow * uNight * 0.9;
       // Unlit stays at night are dark cable, not lit grey.
       diffuseColor.rgb *= 1.0 - 0.8 * uNight;
     `);
 };
-stayMat.customProgramCacheKey = () => 'bridge-stay-2';
+stayMat.customProgramCacheKey = () => 'bridge-stay-3';
+// A transparent double-sided material is drawn back face then front face by
+// default, which flips side and bumps the material version twice per draw.
+stayMat.forceSinglePass = true;
 
 function stayRibbons(stays, width) {
   const pos = [];

@@ -68,6 +68,64 @@ export function createCrowd(graph, { seed = 11, box = BUND_CROWD } = {}) {
   return { people };
 }
 
+// Strollers on the riverside promenades, walking both ways along the lanes
+// (from promenadeLanes). The Bund deck is the busiest walk in the city, so
+// it gets most of them. Same person shape as the street crowd.
+// Walking lanes down the shopping streets: four lines across the street,
+// on the ground. `weight` makes them busier than the riverside, metre for metre.
+export function shopStreetLanes(streets, heightAt, offsets = [-7, -2.5, 2.5, 7]) {
+  const lanes = [];
+  for (const street of streets || []) {
+    const pts = street.points;
+    if (!pts || pts.length < 2) continue;
+    for (const off of offsets) {
+      const flat = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[Math.max(0, i - 1)];
+        const b = pts[Math.min(pts.length - 1, i + 1)];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        const x = pts[i][0] - ((b[1] - a[1]) / len) * off;
+        const z = pts[i][1] + ((b[0] - a[0]) / len) * off;
+        flat.push(x, heightAt(x, z) + 0.05, z);
+      }
+      lanes.push({ points: flat, weight: 5 });
+    }
+  }
+  return lanes;
+}
+
+export function createPromenade(lanes, { seed = 23, count = 2600 } = {}) {
+  const rng = mulberry32(seed);
+  const paths = [];
+  for (const lane of lanes || []) {
+    const n = lane.points.length / 3;
+    if (n < 2) continue;
+    const back = [];
+    for (let i = n - 1; i >= 0; i--) back.push(lane.points[i * 3], lane.points[i * 3 + 1], lane.points[i * 3 + 2]);
+    for (const flat of [lane.points, back]) {
+      const path = pathFromFlat(flat);
+      if (path.length > 30) paths.push({ path, length: path.length, weight: path.length * (lane.weight ?? (lane.bund ? 4 : 1)) });
+    }
+  }
+  const total = paths.reduce((s, p) => s + p.weight, 0);
+  const people = [];
+  if (!total) return { people };
+  for (const edge of paths) {
+    const n = Math.round((count * edge.weight) / total);
+    for (let i = 0; i < n; i++) {
+      people.push({
+        edge,
+        dist: rng() * edge.length,
+        speed: 0.6 + rng() * 0.75,
+        side: 1,
+        offset: (rng() * 2 - 1) * 2.2,
+        phase: rng() * Math.PI * 2,
+      });
+    }
+  }
+  return { people };
+}
+
 // People walk to the end of their stretch of pavement and turn back; they
 // used to jump from the end to the start.
 export function stepCrowd(crowd, dt) {
@@ -114,10 +172,13 @@ export function createBoats(waterY, centerline, { overWater = () => true } = {})
   const line = (centerline || []).filter((p) => Array.isArray(p) && p.length >= 2);
   if (line.length >= 6) {
     const path = curvePath(line, waterY);
+    // cruise: the share of the lane that are the big lit sightseeing boats;
+    // the rest are small launches. The slow inner lane by the Bund is all cruise.
     const lanes = [
-      { offset: 24, speed: 3.4, dir: 1 },
-      { offset: -40, speed: 2.7, dir: -1 },
-      { offset: 78, speed: 4.1, dir: 1 },
+      { offset: 24, speed: 3.4, dir: 1, cruise: 0.5 },
+      { offset: -40, speed: 2.7, dir: -1, cruise: 0.5 },
+      { offset: 78, speed: 4.1, dir: 1, cruise: 0 },
+      { offset: -92, speed: 2.1, dir: -1, cruise: 1, count: 4 },
     ];
     let near0 = 0;
     let near1 = path.length;
@@ -130,14 +191,16 @@ export function createBoats(waterY, centerline, { overWater = () => true } = {})
     const span = Math.max(120, near1 - near0);
     const boats = [];
     for (const lane of lanes) {
-      for (let i = 0; i < 5; i++) {
+      const n = lane.count || 5;
+      for (let i = 0; i < n; i++) {
         boats.push({
           path,
           offset: lane.offset,
           speed: lane.speed,
           dir: lane.dir,
-          dist: near0 + span * (i + 0.22) / 5,
+          dist: near0 + span * (i + 0.22) / n,
           y: waterY + 0.15,
+          cruise: (i % 2) < lane.cruise * 2 - 0.01 || lane.cruise >= 1,
         });
       }
     }

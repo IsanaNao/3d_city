@@ -351,3 +351,31 @@ test('people walk around the centre of an area that is not the Bund', async () =
   assert.equal(createCrowd(prepared).people.length, 0);
   assert.ok(createCrowd(prepared, { box: CENTRED_CROWD }).people.length > 0);
 });
+
+test('the tile worker meshes ponds at their own level, apart from the river, and keeps neon signs', () => {
+  // Counter-clockwise with north up, as the tile format expects.
+  const ring = (x0, z0, x1, z1) => [[x0, z0], [x0, z1], [x1, z1], [x1, z0]];
+  const tile = {
+    tx: 0,
+    tz: 0,
+    buildings: [],
+    land: [
+      { kind: LAND.WATER, rings: [ring(0, 0, 40, 40)] },
+      { kind: LAND.WATER, rings: [ring(100, 100, 130, 120)], level: 3.4 },
+    ],
+    roads: { verts: new Float32Array(0), indices: new Uint32Array(0) },
+    props: [{ kind: PROP.NEON, variant: 3, x: 5, y: 8, z: 5, rot: 0, scale: 1.7, extra: 8 }],
+  };
+  const bytes = encodeTile(tile);
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const grid = { originX: -400, originZ: -400, step: 40, cols: 20, rows: 20, heights: new Float32Array(400).fill(5) };
+  const built = buildTile(buffer, tileContext({ grid, waterLevel: 0.5, segments: [] }));
+  assert.equal(built.ponds.length, 1);
+  const [pond] = built.ponds;
+  for (let i = 1; i < pond.position.length; i += 3) assert.ok(Math.abs(pond.position[i] - 3.4) < 0.02);
+  assert.ok(Math.abs(pond.x - 115) < 1 && Math.abs(pond.z - 110) < 1);
+  for (let i = 1; i < built.water.position.length; i += 3) assert.equal(built.water.position[i], 0.5);
+  assert.ok(built.water.position.every((v, i) => i % 3 === 1 || v <= 40), 'the pond is not in the river mesh');
+  assert.equal(built.props.neons.length, 1);
+  assert.ok(tileTransferables(built).includes(pond.position.buffer));
+});

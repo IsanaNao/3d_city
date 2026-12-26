@@ -96,7 +96,7 @@ shanghaiGlass.customProgramCacheKey = () => 'lm-shanghai-skin-2';
 const glassSilver = glassMaterial(0xb7c3ce);
 glassBlue.side = THREE.DoubleSide;
 glassSilver.side = THREE.DoubleSide;
-const swfcGlass = new THREE.MeshStandardMaterial({
+export const swfcGlass = new THREE.MeshStandardMaterial({
   color: 0x8ea4b8, metalness: 0.78, roughness: 0.16, side: THREE.DoubleSide,
 });
 swfcGlass.onBeforeCompile = (shader) => {
@@ -412,7 +412,7 @@ export function swfc(h) {
 }
 
 let jinGrid = null;
-function jinmaoMaterial() {
+export function jinmaoMaterial() {
   if (jinGrid) return jinGrid;
   jinGrid = new THREE.MeshStandardMaterial({ color: 0xd7dee6, metalness: 0.62, roughness: 0.28 });
   jinGrid.onBeforeCompile = (shader) => {
