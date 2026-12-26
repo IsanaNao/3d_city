@@ -17,6 +17,14 @@ uniform float uShowScheme;
 uniform float uShowNext;
 uniform float uShowFade;
 uniform float uShowPhase;
+uniform float uShowCycle;
+varying float vTowerY;
+// A single moving band crosses the legs, columns and balls without
+// restarting at each mesh. Y is local to the tower, independent of terrain.
+float pearlPulse() {
+  float wave = 0.5 + 0.5 * cos(6.2831853 * (vTowerY / 166.0 - 3.0 * uShowCycle));
+  return wave * wave * wave;
+}
 vec3 pearlHue(float h) {
   return clamp(abs(fract(h + vec3(0.0, 0.6666667, 0.3333333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
 }
@@ -33,29 +41,28 @@ vec3 schemeColor(float id, float lat, float lon) {
   if (i < 3.5) return vec3(0.55, 0.16, 1.0);
   if (i < 4.5) return vec3(1.0, 0.72, 0.22);
   if (i < 5.5) return vec3(0.15, 0.95, 0.35);
-  if (i < 6.5) return pearlHue(fract(lat * 1.7 + lon * 0.35 + uShowPhase));
-  // Patterns move a few cycles per twenty-minute slot: slow enough to read
-  // as a drift, never a flicker. lat runs 0 at the top to 1 at the bottom.
+  if (i < 6.5) return pearlHue(fract(lat * 1.7 + lon + uShowPhase + uShowCycle));
+  // Latitude runs from 0 at the top to 1 at the bottom.
   if (i < 7.5) {
     // One broad gradient across both balls, drifting round the tower.
-    float t = 0.5 + 0.5 * sin(lat * 2.4 + gPearlLon * 6.2831853 + uShowPhase * 6.2831853 * 3.0);
+    float t = 0.5 + 0.5 * sin(lat * 2.4 + gPearlLon * 6.2831853 + (uShowPhase * 3.0 + uShowCycle) * 6.2831853);
     return mix(vec3(0.55, 0.12, 1.0), vec3(0.1, 0.85, 1.0), t);
   }
   if (i < 8.5) {
     // A soft colour wave rising from the bottom of each ball.
-    float w = fract(lat * 1.2 + uShowPhase * 8.0);
+    float w = fract(lat * 1.2 + uShowPhase * 8.0 + 3.0 * uShowCycle);
     float t = smoothstep(0.0, 0.35, w) * (1.0 - smoothstep(0.55, 0.95, w));
     return mix(vec3(0.15, 0.4, 1.0), vec3(1.0, 0.08, 0.5), t);
   }
   if (i < 9.5) {
     // Six meridian stripes turning slowly about the axis.
-    float st = 0.5 + 0.5 * sin((gPearlLon + uShowPhase * 4.0) * 6.2831853 * 6.0);
+    float st = 0.5 + 0.5 * sin(((gPearlLon + uShowPhase * 4.0) * 6.0 + 3.0 * uShowCycle) * 6.2831853);
     // Red against saturated gold: a pale stripe is normalised down to grey.
     return mix(vec3(1.0, 0.04, 0.1), vec3(1.0, 0.62, 0.08), smoothstep(0.25, 0.75, st));
   }
-  // Upper and lower balls trade gold and pink back and forth.
+  // Upper and lower balls trade blue and pink back and forth.
   // Cosine so the slot opens on full contrast, not the shared midpoint.
-  float k = 0.5 + 0.5 * cos(uShowPhase * 6.2831853 * 10.0);
+  float k = 0.5 + 0.5 * cos((uShowPhase * 10.0 + 2.0 * uShowCycle) * 6.2831853);
   float side = gPearlOrb < 0.25 ? k : gPearlOrb > 0.75 ? 1.0 - k : 0.5;
   return mix(vec3(1.0, 0.05, 0.5), vec3(0.2, 0.5, 1.0), side);
 }
@@ -74,6 +81,10 @@ function bindPearlShow(shader) {
   shader.uniforms.uShowNext = cityUniforms.uShowNext;
   shader.uniforms.uShowFade = cityUniforms.uShowFade;
   shader.uniforms.uShowPhase = cityUniforms.uShowPhase;
+  shader.uniforms.uShowCycle = cityUniforms.uShowCycle;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying float vTowerY;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTowerY = position.y;');
 }
 
 pearlMat.onBeforeCompile = (shader) => {
@@ -127,7 +138,7 @@ pearlMat.onBeforeCompile = (shader) => {
       // grid tells them apart without another vertex attribute.
       gPearlOrb = vGrid.y > 40.0 ? 0.0 : vGrid.y > 30.0 ? 1.0 : 0.5;
       gPearlLon = vPane.x;
-      vec3 show = showColor(vLat, pane.x);
+      vec3 show = showColor(vLat, vPane.x);
       vec3 showN = showNorm(show, 0.42);
       // The shell is an even field of LED points, brightest round the middle.
       // Up close each panel shows its point; far away they average to a glow.
@@ -145,6 +156,9 @@ pearlMat.onBeforeCompile = (shader) => {
       float steps = abs(fract(vLat * 16.0 + 0.5) - 0.5);
       float rows = mix(1.0 - smoothstep(0.06, 0.20, steps), 0.26,
                        smoothstep(0.18, 0.72, fwidth(vLat) * 16.0));
+      float pulse = pearlPulse();
+      float ripple = 0.5 + 0.5 * cos(6.2831853 * (2.0 * vPane.x + vLat - uShowCycle * 2.0));
+      led *= 0.52 + pulse * 0.64 + ripple * 0.42;
       totalEmissiveRadiance += showN * led * (0.62 + 1.24 * rows) * girth * glass * (1.0 - belt) * uNight;
       totalEmissiveRadiance += mix(showN, vec3(1.0, 0.93, 0.82), 0.5) * belt * uNight * 0.9;
       totalEmissiveRadiance += vec3(0.05, 0.035, 0.03) * (1.0 - glass) * uNight;
@@ -188,7 +202,7 @@ pearlMat.onBeforeCompile = (shader) => {
       reflectedLight.indirectSpecular *= 0.32;
       #include <opaque_fragment>`);
 };
-pearlMat.customProgramCacheKey = () => 'lm-pearl-rose-20';
+pearlMat.customProgramCacheKey = () => 'lm-pearl-rose-21';
 export const pearlBand = new THREE.MeshStandardMaterial({
   color: 0xf4f1ea, metalness: 0.35, roughness: 0.32,
   emissive: new THREE.Color(0xffe2b0), emissiveIntensity: 0,
@@ -223,20 +237,24 @@ function pearlMemberShader(shader, rings, metal) {
       float strip = 1.0 - smoothstep(0.01, 0.028, abs(fract(around * 3.0) - 0.5));
       vec3 metal = uMetal;
       diffuseColor.rgb = metal * (1.0 - 0.1 * ring) * mix(1.0, 0.3, uNight);
+      // Average unresolved strips over a pixel instead of blinking between
+      // fully lit and unlit as the camera moves across the river.
+      strip = mix(strip, 0.038, smoothstep(0.04, 0.31, fwidth(around) * 3.0));
+      ring = mix(ring, 0.047, smoothstep(0.05, 0.35, fwidth(along) * uRings));
       vec3 showN = showNorm(showColor(along, around), 0.5);
-      totalEmissiveRadiance += showN * strip * uNight * 0.9;
-      totalEmissiveRadiance += showN * ring * uNight * 0.45;
+      float pulse = pearlPulse();
+      totalEmissiveRadiance += showN * (strip * 0.95 + ring * 0.45 + 0.055) * (0.55 + 1.45 * pulse) * uNight;
       totalEmissiveRadiance += vec3(0.85, 0.88, 0.95) * uNight * 0.04;
     `);
 }
 columnMat.onBeforeCompile = (shader) => pearlMemberShader(shader, 4, new THREE.Color(0.96, 0.97, 0.98));
-columnMat.customProgramCacheKey = () => 'lm-pearl-member-17';
+columnMat.customProgramCacheKey = () => 'lm-pearl-member-18';
 export const legMat = new THREE.MeshStandardMaterial({
   color: 0xe2dfd8, metalness: 0.04, roughness: 0.74,
   emissive: new THREE.Color(0x000000), emissiveIntensity: 0,
 });
 legMat.onBeforeCompile = (shader) => pearlMemberShader(shader, 3, new THREE.Color(0.90, 0.91, 0.92));
-legMat.customProgramCacheKey = () => 'lm-pearl-member-17';
+legMat.customProgramCacheKey = () => 'lm-pearl-member-18';
 function paneledSphere(group, radius, centerY, latN, lonN, mat, part, paintLat, paintLon) {
   const geo = new THREE.SphereGeometry(radius, lonN * 2, latN * 2);
   geo.translate(0, centerY, 0);

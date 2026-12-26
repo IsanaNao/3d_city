@@ -39,6 +39,7 @@ const shanghaiGlass = new THREE.MeshStandardMaterial({
 });
 shanghaiGlass.onBeforeCompile = (shader) => {
   shader.uniforms.uNight = cityUniforms.uNight;
+  shader.uniforms.uShowCycle = cityUniforms.uShowCycle;
   shader.uniforms.uCrown = { value: shanghaiCrownMat.emissive };
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', '#include <common>\nvarying vec2 vSkin;')
@@ -47,6 +48,7 @@ shanghaiGlass.onBeforeCompile = (shader) => {
     .replace('#include <common>', `#include <common>
       varying vec2 vSkin;
       uniform float uNight;
+      uniform float uShowCycle;
       uniform vec3 uCrown;`)
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
       // vSkin travels with the curtain wall, including the split in the crown.
@@ -72,17 +74,25 @@ shanghaiGlass.onBeforeCompile = (shader) => {
       float room = fract(sin(dot(floor(cell * vec2(0.5, 1.0)), vec2(12.99, 78.23))) * 43758.5);
       float lit = mix(step(0.63, room), 0.37, smoothstep(0.45, 1.3, fw.y));
       vec3 offices = vec3(0.84, 0.93, 1.0) * lit * (1.0 - frame.y) * 0.14;
-      // A sweep of light across the crown, bounded by the refuge floors.
-      float arc = 0.5 + 0.5 * cos(12.56637 * u + (y - 560.0) * 0.089);
-      vec3 lights = mix(offices, uCrown * (0.25 + 0.58 * arc), crown);
-      lights += vec3(0.56, 0.81, 1.0) * (0.18 * lobby + 0.46 * reveal);
-      // A soft blue helical wash behind the vertical fins, not a flat billboard.
-      float sweep = pow(0.5 + 0.5 * cos(18.84956 * u + 0.62), 8.0);
-      lights += vec3(0.035, 0.15, 0.36) * sweep * (1.0 - 0.65 * crown);
-      totalEmissiveRadiance += lights * uNight * (1.0 - recess);
+      if (uNight > 0.0) {
+        // The UVs turn with the real surface. Three ribbons wind past the
+        // visible seam; the brighter leading edge travels up into the crown.
+        float beat = uShowCycle * 6.2831853;
+        float climb = y * 0.018 - 3.0 * beat;
+        float wave = 0.5 + 0.5 * cos(18.84956 * u + 0.85 * sin(climb) - beat);
+        float ribbon = wave * wave;
+        ribbon *= ribbon;
+        float crest = 0.5 + 0.5 * cos(climb + 6.2831853 * u);
+        float arc = 0.5 + 0.5 * cos(12.56637 * u + (y - 560.0) * 0.089 - beat * 2.0);
+        vec3 lights = mix(offices, uCrown * (0.13 + 0.62 * arc), crown);
+        vec3 silk = mix(vec3(0.012, 0.085, 0.38), vec3(0.06, 0.64, 0.96), crest * crest);
+        lights += silk * ribbon * (0.34 + 0.45 * crest) * (1.0 - 0.58 * crown);
+        lights += vec3(0.56, 0.81, 1.0) * (0.15 * lobby + (0.15 + 0.42 * crest) * reveal);
+        totalEmissiveRadiance += lights * uNight * (1.0 - recess);
+      }
     `);
 };
-shanghaiGlass.customProgramCacheKey = () => 'lm-shanghai-skin-1';
+shanghaiGlass.customProgramCacheKey = () => 'lm-shanghai-skin-2';
 const glassSilver = glassMaterial(0xb7c3ce);
 glassBlue.side = THREE.DoubleSide;
 glassSilver.side = THREE.DoubleSide;
