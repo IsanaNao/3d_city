@@ -413,6 +413,28 @@ export function createEmbankments(lines, grid, waterLevel) {
   return group;
 }
 
+// Walking lanes on the promenade decks: the same cleaned shore line the
+// deck is built from, offset across the deck at each fraction of its width,
+// as flat x y z arrays standing on the paving.
+export function promenadeLanes(lines, grid, waterLevel, fractions = [0.15, 0.35, 0.55, 0.75]) {
+  const level = Number.isFinite(waterLevel) ? waterLevel : 0;
+  const lanes = [];
+  for (const line of lines || []) {
+    const cleaned = relaxShore(line.points || []);
+    if (cleaned.length < 2) continue;
+    const side = lineSide(cleaned);
+    const pts = smoothNormals(weldShore(roundBank(cleaned), side));
+    const width = line.width || 24;
+    for (const v of pts) v.y = deckY(grid, level, v.x, v.z, v.nx, v.nz);
+    for (const f of fractions) {
+      const flat = [];
+      for (const p of pts) flat.push(p.x + p.nx * p.m * width * f, p.y + 0.28, p.z + p.nz * p.m * width * f);
+      lanes.push({ points: flat, bund: line.id === 'bund' });
+    }
+  }
+  return lanes;
+}
+
 export function syncEmbankmentNight(night) {
   lampMat.emissiveIntensity = night * 1.25;
   wallMat.emissive = wallMat.emissive || new THREE.Color(0xffe2c0);

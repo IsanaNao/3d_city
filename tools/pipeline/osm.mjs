@@ -498,6 +498,8 @@ export function parseCity(elements, proj, sampleHeight) {
         // The Lujiazui circular footbridge is the large closed ring (about 110 m
         // across). OSM gives it height=9. Smaller closed footways stay path-width.
         const wideRing = ring && span > 90;
+        // Yuyuan's zigzag bridge runs just above the lake, not on a flyover.
+        const zigzag = /九曲桥/.test(tags.name || '');
         const taggedH = parseMetres(tags.height);
         const lift = taggedH >= 4 && taggedH <= 16
           ? taggedH
@@ -510,11 +512,12 @@ export function parseCity(elements, proj, sampleHeight) {
           bridge: true,
           ring: wideRing,
           steps,
-          width: wideRing ? 9 : (steps ? 2.6 : 3.6),
+          width: wideRing ? 9 : (zigzag ? 2.8 : (steps ? 2.6 : 3.6)),
           lanes: 1,
           cls: ROAD.SIDEWALK,
           speed: 0,
-          lift,
+          lift: zigzag ? 0 : lift,
+          zigzag,
           sidewalk: 0,
           ribbon: true,
         });
@@ -540,7 +543,9 @@ export function parseCity(elements, proj, sampleHeight) {
       continue;
     }
     if (el.type === 'way' && tags.railway) {
-      const skip = ['abandoned', 'disused', 'razed', 'proposed', 'construction', 'platform', 'subway_entrance'].includes(tags.railway);
+      // Stations, halts and planned lines are outlines or future routes, not track.
+      const skip = ['abandoned', 'disused', 'razed', 'proposed', 'planned', 'construction', 'platform', 'platform_edge',
+        'station', 'halt', 'stop', 'subway_entrance', 'turntable', 'buffer_stop'].includes(tags.railway);
       if (skip) continue;
       const line = elementLine(el, proj);
       if (!line || line.points.length < 2) continue;

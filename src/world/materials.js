@@ -20,6 +20,10 @@ export const cityUniforms = {
   uShowNext: { value: 0 },
   uShowFade: { value: 0 },
   uShowPhase: { value: 0 },
+  // The Pearl's current colour, and 0..1 for how far the riverfront towers
+  // have joined its show (src/shared/sun.js lightShow).
+  uShowRGB: { value: new THREE.Color(1, 0.1, 0.3) },
+  uLightShow: { value: 0 },
   uShowCycle: { value: 0 },
   uNightBlue: { value: 0.35 },
   uLampOn: { value: 0 },
@@ -109,6 +113,8 @@ uniform float uDark;
 uniform float uTime;
 uniform float uNightBlue;
 uniform float uShowScheme;
+uniform vec3 uShowRGB;
+uniform float uLightShow;
 uniform float uShowPhase;
 uniform vec3 uSunDir;
 uniform vec3 uSunGlint;
@@ -120,6 +126,8 @@ varying vec3 vWall;
 ${WORLD_VERT_PARS}
 float gRough, gMetal;
 vec3 gEmissive = vec3(0.0);
+// how much of this pixel is mirror glass, for the screen-space reflection pass
+float gMirror = 0.0;
 vec3 gGlint = vec3(0.0);
 uniform sampler2DArray uWallAlb;
 uniform sampler2DArray uWallNor;
@@ -178,6 +186,7 @@ const FACADE_MAIN = /* glsl */`
   float namedNight = floor(wallFlag * 0.5 + 0.01);
   bool glassy = mod(wallFlag, 2.0) > 0.5 || kind > 4.5 && kind < 5.5;
   vec3 wall = pow(diffuseColor.rgb, vec3(2.2));
+  vec3 rawCol = wall;
   vec2 st = isRoof ? vWorld.xz : vec2(vWall.x, vWorld.y);
     wall *= 0.9 + 0.2 * vnoise(st * 0.11 + seed * 0.37);
     wall *= 0.95 + 0.1 * vnoise(st * vec2(1.7, 3.1) + seed);
@@ -263,9 +272,59 @@ const FACADE_MAIN = /* glsl */`
       gMetal = 0.58;
     }
   }
+  // Yuyuan's Ming-Qing buildings (kind 7): white plaster between red-brown
+  // posts, lattice windows, lattice shopfronts on the ground floor, grey
+  // tile roofs. The eave tubes and lanterns (wall marker -2) light up in
+  // their own colour at night, as on the bazaar's evening outline.
+  bool classical = kind > 6.5;
+  if (classical) {
+    if (vWall.y < -1.5) {
+      // By day the tubes are dark fittings on the tile; lanterns stay red.
+      bool lantern = rawCol.g < 0.05;
+      wall = lantern ? rawCol * 0.45 : vec3(0.06, 0.06, 0.065);
+      gEmissive += rawCol * uNight * 2.4;
+      gRough = 0.5;
+    } else if (isRoof) {
+      vec2 across = normalize(vec2(-gN.z, gN.x) + vec2(1e-4, 0.0));
+      float rib = smoothstep(0.16, 0.32, abs(fract(dot(vWorld.xz, across) / 0.34) - 0.5));
+      wall = rawCol * mix(0.55, 1.05, rib) * (0.88 + 0.24 * vnoise(vWorld.xz * 0.35 + seed));
+      if (gN.y < -0.5) wall = vec3(0.13, 0.05, 0.03);
+      gRough = 0.78;
+    } else {
+      float fh = 3.6;
+      float row = floor(v / fh);
+      float fy = fract(v / fh);
+      float bay = 3.4;
+      float bayId = floor(vWall.x / bay);
+      float fx = fract(vWall.x / bay);
+      float post = 1.0 - step(0.06, fx) * step(fx, 0.94);
+      float beam = step(0.86, fy) + (1.0 - step(0.05, fy));
+      vec3 plaster = rawCol * (0.92 + 0.12 * vnoise(st * 0.4 + seed));
+      vec3 timber = vec3(0.22, 0.06, 0.035);
+      vec3 col = plaster;
+      float open = 0.0;
+      float lattice = 0.0;
+      if (row < 0.5) {
+        open = step(0.08, fy) * step(fy, 0.84) * (1.0 - post);
+        vec2 lp = fract(vec2(vWall.x, v) / 0.3);
+        lattice = 1.0 - step(0.14, lp.x) * step(0.14, lp.y);
+        col = mix(vec3(0.36, 0.11, 0.06), vec3(0.07, 0.05, 0.04), open * (1.0 - lattice));
+      } else {
+        open = step(0.3, fy) * step(fy, 0.74) * step(0.2, fx) * step(fx, 0.8);
+        vec2 lp = fract(vec2(vWall.x, v) / 0.24);
+        lattice = 1.0 - step(0.16, lp.x) * step(0.16, lp.y);
+        col = mix(plaster, mix(vec3(0.3, 0.09, 0.05), vec3(0.62, 0.52, 0.38), 1.0 - lattice), open);
+      }
+      col = mix(col, timber, clamp(max(post, beam), 0.0, 1.0));
+      wall = col;
+      float on = step(0.22, hash12(vec2(bayId, row) + seed));
+      gEmissive += vec3(1.0, 0.66, 0.34) * open * (1.0 - lattice) * on * uNight * (row < 0.5 ? 1.8 : 1.0);
+      gRough = 0.82;
+    }
+  }
   diffuseColor.rgb = wall;
 
-  if (!isRoof && v > 0.0 && v < height - 0.6) {
+  if (!classical && !isRoof && v > 0.0 && v < height - 0.6) {
     float floorH = 3.35, pitch = 3.9;
     vec4 r = vec4(0.14, 0.86, 0.3, 0.82);
     float office = 0.0;
@@ -412,7 +471,7 @@ const FACADE_MAIN = /* glsl */`
     interior = mix(interior, vec3(0.42, 0.42, 0.4), far);
 
     // lit rooms: shops and offices more often than homes; no two buildings alike
-    float onRate = shop ? 0.75 : office > 0.5 ? 0.32 : 0.24;
+    float onRate = shop ? 0.75 : office > 0.5 ? 0.32 : 0.34;
     float b1 = fract(sf * 11.7), b2 = fract(sf * 17.3), b3 = fract(sf * 23.9);
     onRate *= mix(0.35, 1.9, b1);
     if (!shop && office > 0.5 && b2 > 0.4) onRate = mix(0.42, 0.92, step(0.5, hash12(vec2(row * 3.0 + mod(seed, 37.0), mod(seed, 53.0)))));
@@ -427,7 +486,10 @@ const FACADE_MAIN = /* glsl */`
     float slot = floor(uTime / (90.0 + 240.0 * hash12(room + 37.0)) + hash12(room + 41.0) * 64.0);
     float fickle = step(0.6, hash12(room + 31.0));
     float onClose = step(1.0 - onRate, hash12(room + 23.0 + fickle * vec2(mod(slot, 61.0) * 7.13, mod(slot, 47.0) * 3.71)));
-    float on = mix(onClose, floorGlow, far);
+    // Below a pixel a window resolves to its building's share of lit rooms,
+    // so a far estate is a scatter of light, not a wall of lit glass.
+    float farOn = mix(clamp(onRate * 1.15, 0.0, 1.0) * mix(0.7, 1.0, floorOn), floorGlow, tall);
+    float on = mix(onClose, farOn, far);
     if (towerShaft || height > 70.0) {
       // Adjacent bays share an office. Keep the floor average once the
       // windows become too small to resolve individual suites.
@@ -436,7 +498,10 @@ const FACADE_MAIN = /* glsl */`
       float occupied = mix(0.12, 1.16, step(0.18, suite));
       on = floorGlow * mix(occupied, 1.0, far);
     }
-    if (podiumBlock) on = shop ? max(on, 0.9) : max(on, mix(0.52, 0.9, floorOn));
+    // The shop floors of an office or shopping podium stay lit late; the
+    // floors above, and housing slabs of the same height, light room by room.
+    bool podiumLit = podiumBlock && kind > 1.5 && kind < 3.5;
+    if (podiumLit && shop) on = max(on, 0.9);
 
     float tint = hash12(room + 61.0);
     vec3 warm = mix(vec3(1.0, 0.6, 0.3), vec3(1.0, 0.82, 0.6), hash12(room + 67.0));
@@ -460,6 +525,7 @@ const FACADE_MAIN = /* glsl */`
     }
     diffuseColor.rgb = mix(diffuseColor.rgb, frameCol, inWin * frame);
     diffuseColor.rgb = mix(diffuseColor.rgb, glassTint, pane);
+    gMirror = pane * (glassy ? 0.9 : kind > 5.5 ? 0.25 : 0.45);
     float slat = smoothstep(0.35, 0.5, fract(pm.y / 0.32)) * (1.0 - far);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.32, 0.34) * (0.72 + 0.28 * slat), louvre);
     if (tallOffice > 0.5 && !usePhoto) {
@@ -499,10 +565,18 @@ const FACADE_MAIN = /* glsl */`
       vec3 farTone = office > 0.5
         ? mix(vec3(1.0, 0.88, 0.7), vec3(0.86, 0.92, 1.0), step(0.3, b2))
         : mix(vec3(1.0, 0.76, 0.46), vec3(1.0, 0.86, 0.66), b3);
-      room3 = mix(room3, farTone, far);
+      // Scaled to what a lit room averages up close (lamp falloff, curtains),
+      // or a mid-rise block 600 m off glowed three times brighter than near.
+      room3 = mix(room3, farTone * mix(0.4, 0.7, tall), far);
       soft = mix(soft, farTone, far);
       float power = uNight * on * glow * 0.78 * 1.75;
-      if (kind > 5.5) power *= 0.22;
+      // The Bund's front row is washed in full from the promenade. Heritage
+      // blocks further in are lit more sparingly: about half carry a softer
+      // wash, the rest only their windows. A washed face dims its windows.
+      float bundFront = smoothstep(-1380.0, -1320.0, vWorld.x) * (1.0 - smoothstep(-960.0, -900.0, vWorld.x))
+        * step(-600.0, vWorld.z) * step(vWorld.z, 480.0);
+      float flood = max(bundFront, step(0.5, fract(sf * 13.1)) * 0.4);
+      if (kind > 5.5) power *= mix(1.0, 0.22, flood);
       gEmissive += pane * (interior * daylight + room3 * soft * power);
       if (tallOffice > 0.5) {
         float bayW = towerStyle < 0.5 ? 3.0
@@ -527,8 +601,8 @@ const FACADE_MAIN = /* glsl */`
         float wash = 0.62 + 0.4 * bundGraze;
         float edge = 1.55 * bundCorn + 1.05 * bundTop;
         float pilaster = smoothstep(0.9, 0.99, fract(vWall.x / 6.8));
-        gEmissive += wall * vec3(1.05, 0.62, 0.26) * uNight * stone * wash;
-        gEmissive += vec3(1.02, 0.56, 0.2) * uNight * stone * (edge + pilaster * 0.42);
+        gEmissive += wall * vec3(1.05, 0.62, 0.26) * uNight * stone * wash * flood;
+        gEmissive += vec3(1.02, 0.56, 0.2) * uNight * stone * (edge + pilaster * 0.42) * flood;
       }
       float spill = (1.0 - far) * valid * power * 0.16;
       gEmissive += soft * spill * (inWin * frame * 0.6 + (1.0 - inWin) * exp(min(edge, 0.0) * 4.5) * step(-0.9, edge));
@@ -601,6 +675,30 @@ const FACADE_MAIN = /* glsl */`
       gEmissive = mix(gEmissive, screen * 0.85 * pix, uNight);
       diffuseColor.rgb *= mix(1.0, 0.25, uNight);
     }
+    // The riverfront light show: Lujiazui's tall towers take the Pearl's
+    // colour together. A wave sweeps across the skyline, so neighbouring
+    // towers light in turn, and bright bands climb each facade. Outside the
+    // show window this is off and the towers keep their own night look.
+    // Rings ripple out from the Pearl across the Lujiazui peninsula, so only
+    // part of the skyline is lit at a time; the north bank is not part of it.
+    vec2 fromPearl = vWorld.xz - vec2(-242.0, -321.0);
+    // The Lujiazui bend: within about 1.1 km of the bend's middle, plus the
+    // inland Pudong lobe east of it. A plain circle reached over the river
+    // and lit towers by Yuyuan and on the North Bund.
+    float inBend = 1.0 - smoothstep(1050.0, 1150.0, length(vWorld.xz - vec2(100.0, 0.0)));
+    float inland = step(350.0, vWorld.x) * step(-700.0, vWorld.z)
+      * (1.0 - smoothstep(1300.0, 1500.0, length(vWorld.xz - vec2(250.0, 60.0))));
+    float onPeninsula = max(inBend, inland);
+    if (uLightShow > 0.001 && height > 90.0 && vWorld.x > -950.0 && onPeninsula > 0.0) {
+      float sweep = pow(0.5 + 0.5 * sin(length(fromPearl) * 0.009 - uTime * 0.7), 3.0);
+      float climb = fract(v / max(height, 1.0) * 1.4 - uTime * 0.16 + fract(sf * 3.7) * 0.3);
+      float band = smoothstep(0.0, 0.06, climb) * (1.0 - smoothstep(0.1, 0.2, climb));
+      vec3 accent = mix(uShowRGB, vec3(1.0), 0.6);
+      vec3 showCol = (uShowRGB * 0.85 * (0.12 + 1.1 * sweep) + accent * band * (0.35 + 0.9 * sweep));
+      float amount = uLightShow * uNight * onPeninsula;
+      gEmissive = mix(gEmissive, showCol * (0.55 + 0.45 * pane), amount * 0.85);
+      diffuseColor.rgb *= 1.0 - 0.6 * amount;
+    }
     if (tall > 0.55) {
       float parapet = smoothstep(0.94, 0.975, v / height) * (1.0 - smoothstep(0.99, 1.0, v / height));
       gEmissive += vec3(0.75, 0.82, 0.92) * uNight * parapet * 0.34;
@@ -608,17 +706,21 @@ const FACADE_MAIN = /* glsl */`
     // the lintel shades the top of the opening
     if (!usePhoto) diffuseColor.rgb *= 1.0 - 0.35 * inWin * (1.0 - smoothstep(0.0, 0.18, wmax.y - pm.y)) * (1.0 - far);
     if (podiumBlock) {
-      float belt = max(exp(-abs(v - 10.2) * 1.15), exp(-abs(v - 3.4) * 1.5));
-      vec3 podLed = mix(vec3(1.0, 0.58, 0.24), vec3(0.35, 0.72, 1.0), step(0.55, fract(sf * 4.1 + vWall.x * 0.02)));
-      gEmissive += podLed * uNight * belt * 0.85;
-      gEmissive += pane * vec3(1.0, 0.74, 0.42) * uNight * 0.2 * on;
+      if (podiumLit) {
+        float belt = max(exp(-abs(v - 10.2) * 1.15), exp(-abs(v - 3.4) * 1.5));
+        vec3 podLed = mix(vec3(1.0, 0.58, 0.24), vec3(0.35, 0.72, 1.0), step(0.55, fract(sf * 4.1 + vWall.x * 0.02)));
+        gEmissive += podLed * uNight * belt * 0.85;
+        gEmissive += pane * vec3(1.0, 0.74, 0.42) * uNight * 0.2 * on;
+      }
       float pierM = 1.0 - smoothstep(0.0, 0.16, abs(fract(vWall.x / mix(3.6, 6.2, fract(sf * 2.3))) - 0.5));
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.57, 0.6), pierM * 0.85);
       float beltCourse = smoothstep(0.78, 0.94, fract(v / max(floorH, 0.5)));
       diffuseColor.rgb *= 1.0 - beltCourse * 0.28;
     }
     if (shop) {
-      float sign = box(fy, 0.84, 0.985, wy) * box(fx, 0.03, 0.97, wx) * step(0.25, hash12(room + 57.0));
+      // Signboards only over the street-level shopfronts; the podium's upper
+      // floors keep plain glazing rather than a coloured band on every floor.
+      float sign = box(fy, 0.84, 0.985, wy) * box(fx, 0.03, 0.97, wx) * step(0.25, hash12(room + 57.0)) * step(row, 0.5);
       vec3 sc = mix(hue(hash12(room + 71.0)), vec3(0.95), 0.35 * step(0.6, hash12(room + 83.0)));
       diffuseColor.rgb = mix(diffuseColor.rgb, sc * 0.75, sign);
       gEmissive += sign * sc * uNight * 1.6;
@@ -627,6 +729,12 @@ const FACADE_MAIN = /* glsl */`
   }
 }
 `;
+
+// Glass leaves its mirror share in alpha for the screen-space reflection pass
+// (src/world/post.js): 1 = none, 0.5 = all glass. The pass puts alpha back to 1.
+export function mirrorAlpha(share) {
+  return `#include <opaque_fragment>\ngl_FragColor.a = 1.0 - 0.5 * clamp(${share}, 0.0, 1.0);`;
+}
 
 function patchFacade(shader) {
   Object.assign(shader.uniforms, cityUniforms, photoUniforms);
@@ -658,13 +766,14 @@ function patchFacade(shader) {
     .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gEmissive;')
     .replace('#include <normal_fragment_maps>', PHOTO_NORMAL)
     // the direct diffuse light is zero in shadow: it tells whether the sun reaches this pane
-    .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular += gGlint * smoothstep(0.0, 0.002, dot(reflectedLight.directDiffuse, vec3(0.333)));');
+    .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular += gGlint * smoothstep(0.0, 0.002, dot(reflectedLight.directDiffuse, vec3(0.333)));')
+    .replace('#include <opaque_fragment>', mirrorAlpha('gMirror'));
 }
 
 export function createBuildingMaterial() {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0 });
   material.onBeforeCompile = patchFacade;
-  material.customProgramCacheKey = () => 'sh-facade-30';
+  material.customProgramCacheKey = () => 'sh-facade-40';
   return material;
 }
 
@@ -679,15 +788,20 @@ ${layerConsts('G', GROUND_LAYERS)}
 ${PHOTO_PARS}
 `;
 
-export function createGroundMaterial() {
+// carpet: the whole-area terrain and the plane beyond it. Past about a
+// kilometre they read as dense city (street blocks by day, a lit street grid
+// at night) instead of the turf-and-yard patchwork, which from a drone looked
+// like farmland around Lujiazui.
+export function createGroundMaterial({ carpet = false } = {}) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 });
+  if (carpet) material.defines = { CITY_CARPET: '' };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, cityUniforms, photoUniforms);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${WORLD_VERT_PARS}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WORLD_VERT_SET}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${WORLD_VERT_PARS}\n${LAMP_PARS}\n${NOISE}\n${GROUND_PARS}`)
+      .replace('#include <common>', `#include <common>\n${WORLD_VERT_PARS}\n${LAMP_PARS}\n${NOISE}\n${GROUND_PARS}\n#ifdef CITY_CARPET\nuniform float uNight;\n#endif`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
           vec3 c = pow(diffuseColor.rgb, vec3(2.2));
@@ -696,6 +810,8 @@ export function createGroundMaterial() {
           float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
           // grass and trees: the yellower, greyer green of real turf
           float green = smoothstep(0.03, 0.12, c.g - max(c.r, c.b));
+          // bare earth: brown, much less blue than any paving
+          float earth = (1.0 - smoothstep(0.45, 0.55, c.b / max(c.r, 1e-3))) * (1.0 - green);
           float turf = dot(c, vec3(0.3, 0.59, 0.11));
           c = mix(c, mix(vec3(turf), c, 0.6) * vec3(1.22, 1.12, 0.72) * 1.3, green);
           c *= (0.93 + 0.14 * blotch) * (0.95 + 0.1 * grain);
@@ -705,13 +821,14 @@ export function createGroundMaterial() {
             vec2 uvG = uv * uGroundScale[gi], uvP = uv * uGroundScale[pi];
             vec3 grassTex = texture(uGroundAlb, vec3(uvG, G_GRASS)).rgb / uGroundMean[gi];
             vec3 paveTex = texture(uGroundAlb, vec3(uvP, G_PAVEMENT)).rgb / uGroundMean[pi];
-            c *= mix(paveTex, grassTex, green);
-            gUv = green > 0.5 ? uvG : uvP;
-            gNt = readNormal(uGroundNor, gUv, green > 0.5 ? G_GRASS : G_PAVEMENT);
+            float soft = max(green, earth);
+            c *= mix(paveTex, grassTex, soft);
+            gUv = soft > 0.5 ? uvG : uvP;
+            gNt = readNormal(uGroundNor, gUv, soft > 0.5 ? G_GRASS : G_PAVEMENT);
             gNs = 0.8;
           }
           // Quay and promenade: stone slabs, so the bank is not one flat grey.
-          if (green < 0.25) {
+          if (green < 0.25 && earth < 0.5) {
             vec2 q = vWorld.xz / vec2(1.25, 0.8);
             q.x += 0.5 * mod(floor(q.y), 2.0);
             vec2 f = fract(q);
@@ -723,11 +840,50 @@ export function createGroundMaterial() {
             c = mix(c, c * 0.52, joint);
           }
           diffuseColor.rgb = c;
-        }`)
+        }
+        #ifdef CITY_CARPET
+        {
+          float dist = distance(cameraPosition, vWorld);
+          float k = smoothstep(700.0, 1500.0, dist);
+          bool wet = vColor.b > vColor.r + 0.05 && vColor.g < 0.25;
+          if (k > 0.0 && !wet) {
+            // 64 m street blocks, each split into a few roofs; about one block
+            // in nine is a park. Below a pixel the pattern resolves to its mean.
+            // Districts turn and their blocks change size, so from above the
+            // grid does not read as one ruled sheet laid over the real streets.
+            vec2 wq = vWorld.xz;
+            float ang = (vnoise(wq * 0.0006) - 0.5) * 1.3;
+            vec2 q = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * wq
+              + 22.0 * vec2(vnoise(wq * 0.003), vnoise(wq * 0.003 + 9.1));
+            vec2 bp = q / mix(46.0, 92.0, vnoise(wq * 0.0011 + 3.0));
+            vec2 id = floor(bp);
+            vec2 f = fract(bp);
+            vec2 fwb = max(fwidth(bp), vec2(1e-4));
+            float aaB = smoothstep(0.08, 0.3, max(fwb.x, fwb.y));
+            float streetSharp = 1.0 - step(0.1, f.x) * step(0.1, f.y);
+            float street = mix(streetSharp, 0.19, aaB);
+            float park = step(0.89, hash12(id + 7.3));
+            vec2 sub = floor(f * 3.0);
+            float hb = hash12(id * 3.1 + sub);
+            vec3 roof = mix(vec3(0.36, 0.36, 0.37), vec3(0.56, 0.53, 0.49), hb);
+            roof = mix(roof, vec3(0.42, 0.5, 0.56), step(0.92, hb));
+            roof = mix(roof, vec3(0.45, 0.47, 0.44), aaB);
+            vec3 block = mix(roof, vec3(0.31, 0.38, 0.25), park);
+            vec3 city = mix(block, vec3(0.27, 0.27, 0.28), street);
+            diffuseColor.rgb = mix(diffuseColor.rgb, city, k);
+            // Night: an orange street grid and scattered lit windows.
+            vec2 wp = vWorld.xz / 5.0;
+            float aaW = smoothstep(0.3, 1.0, max(fwidth(wp.x), fwidth(wp.y)));
+            float win = mix(step(0.82, hash12(floor(wp))), 0.18, aaW) * (1.0 - street) * (1.0 - park);
+            vec3 winCol = mix(vec3(1.0, 0.82, 0.58), vec3(0.85, 0.9, 1.0), step(0.5, hash12(id + 1.7)));
+            totalEmissiveRadiance += uNight * k * (win * winCol * 0.22 + street * vec3(1.0, 0.6, 0.3) * 0.2);
+          }
+        }
+        #endif`)
       .replace('#include <normal_fragment_maps>', PHOTO_NORMAL)
       .replace('#include <lights_fragment_end>', LAMP_READ);
   };
-  material.customProgramCacheKey = () => 'sh-ground-3';
+  material.customProgramCacheKey = () => (carpet ? 'sh-ground-carpet-3' : 'sh-ground-4');
   return material;
 }
 
@@ -894,13 +1050,21 @@ export function createRoadMaterial() {
 // ---------------------------------------------------------------- water
 // Calm river water: what is seen of it is mostly what it mirrors, by Fresnel's
 // share. The mirror picture (mirror.js) holds the city drawn upside down.
-export function createWaterMaterial() {
+// Garden ponds stand metres above the river, so they get their own planar
+// mirror; these uniforms stand in for the river's in the pond material.
+export const pondMirrorUniforms = {
+  uMirror: { value: null },
+  uMirrorMatrix: { value: new THREE.Matrix4() },
+  uMirrorOn: { value: 0 },
+};
+
+export function createWaterMaterial(mirror = null) {
   return new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
-    uniforms: cityUniforms,
+    uniforms: mirror ? { ...cityUniforms, ...mirror } : cityUniforms,
     vertexShader: /* glsl */`
       varying vec3 vWorld;
       void main() {
@@ -956,23 +1120,32 @@ export function createWaterMaterial() {
           // so this uv is the mirrored camera's picture of the point.
           vec4 mc = uMirrorMatrix * vec4(vWorld, 1.0);
           vec2 uv = mc.xy / max(mc.w, 1e-4);
-          // The mirrored camera already holds the towers. Two gentle lifts,
-          // not painted columns: the Bund water is west of x=-900 and its
-          // fronts sit just above the projected band; the Pearl is the near
-          // tower on the other bank, higher in the same picture.
-          float onBund = 1.0 - smoothstep(-980.0, -860.0, vWorld.x);
-          float side = smoothstep(0.72, 0.90, uv.x);
-          // More lift where the sample is still down on the dark quay, so the
-          // floodlit wall covers the Bund reach instead of one fringe.
-          float low = smoothstep(0.33, 0.43, uv.y);
-          // These lifts are tuned for an eye near the water; from a drone
-          // height they shift the wrong buildings into the river.
+          // The plain planar reflection lines up on its own. At night the
+          // ripples stretch each light into a column towards the viewer: a
+          // few taps step back towards the buildings in the mirror picture,
+          // and the brightest of them keeps the lit windows from greying out.
+          // From a drone the streaks would smear whole blocks, so they ease off.
           float lowEye = 1.0 - smoothstep(120.0, 420.0, cameraPosition.y - vWorld.y);
-          uv.y -= uDark * lowEye * (onBund * (0.045 + 0.04 * low) + side * 0.105);
           uv += vec2(n.x * mix(0.006, 0.012, uDark), n.z * mix(0.012, 0.028, uDark));
           float edge = max(max(-uv.x, uv.x - 1.0), max(-uv.y, uv.y - 1.0));
           float outside = mc.w < 0.0 ? 1.0 : smoothstep(-0.02, 0.08, edge);
           seen = texture2D(uMirror, clamp(uv, 0.002, 0.998)).rgb;
+          float streak = 0.011 * uDark * lowEye;
+          if (streak > 0.0005) {
+            vec3 sum = seen;
+            vec3 peak = seen;
+            float wsum = 1.0;
+            // Dithered per pixel, so thin lines smear instead of repeating as rungs.
+            float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+            for (int i = 1; i < 6; i++) {
+              float w = 1.0 - float(i) / 6.0;
+              vec3 tap = texture2D(uMirror, clamp(uv - vec2(0.0, streak * (float(i) - 1.0 + jit)), 0.002, 0.998)).rgb;
+              sum += tap * w;
+              wsum += w;
+              peak = max(peak, tap * (0.55 + 0.45 * w));
+            }
+            seen = mix(sum / wsum, peak, 0.45);
+          }
           thing = 1.0 - outside;
         }
         float cover = mix(fresnel * 0.82, 0.4 + 0.48 * fresnel, uDark);

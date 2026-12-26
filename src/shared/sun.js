@@ -64,6 +64,17 @@ export function duskHaze(altitudeDeg, preset) {
 
 // Weight of the blue hour: the sun 3 to 8 degrees down, the window promo films
 // are shot in. Zero by day and once the sky has gone fully dark at -13.
+// How far the riverfront towers have joined the Pearl's light show. On
+// show evenings the Lujiazui frontage runs a coordinated programme; here it
+// runs from 20:00 to 21:30 scene time, fading in and out over ten minutes.
+// pin: 'on' or 'off' from the address bar overrides the clock.
+export function lightShow(hour, pin) {
+  if (pin === 'on') return 1;
+  if (pin === 'off') return 0;
+  const h = ((Number(hour) % 24) + 24) % 24;
+  return smoothstep(19.95, 20.12, h) * (1 - smoothstep(21.35, 21.52, h));
+}
+
 export function blueHour(altitudeDeg) {
   return smoothstep(1, -3, altitudeDeg) * (1 - smoothstep(-8, -13, altitudeDeg));
 }
