@@ -905,15 +905,35 @@ export function boc(h) {
 }
 
 // A stone frontage: podium, shaft, cornice, and the one feature that
-// distinguishes the building from the next one along the Bund.
+// distinguishes the building from the next one along the Bund. What the row
+// shares is drawn here too: a rusticated base with arched openings and a
+// central door, a belt course over it, pedimented windows on the principal
+// floor, a balustrade along the roof, and windows on the side elevations,
+// which the street corners and the river promenade both look onto.
 function bundFront(g, spec) {
   const floorH = spec.floorH || 4.15;
   const h = spec.floors * floorH;
   const { w, d } = spec;
-  putBox(g, w, h * 0.16, d, 0, 0, 0, bundStone);
-  putBox(g, w * 0.96, h * 0.84, d * 0.92, 0, h * 0.16, 0, spec.body || bundStone);
+  const base = h * 0.16;
+  putBox(g, w, base, d, 0, 0, 0, bundStone);
+  putBox(g, w * 0.96, h * 0.84, d * 0.92, 0, base, 0, spec.body || bundStone);
   putBox(g, w * 1.05, 1.35, d * 1.04, 0, h - 1.15, 0, bundPlain);
   putCorniceRun(g, w * 0.96, h - 1.2, d * 0.5, 1);
+  // rustication: deep horizontal joints across the base, and a belt course on top
+  const joints = Math.max(2, Math.round(base / 0.9));
+  for (let i = 1; i < joints; i++) {
+    putBox(g, w * 1.002, 0.07, 0.08, 0, (base * i) / joints, d * 0.5, jointMat);
+  }
+  putBox(g, w * 1.01, 0.42, d * 1.01, 0, base - 0.05, 0, bundPlain);
+  // ground floor: arched openings either side of a taller central door
+  const groundBays = Math.max(3, Math.round(w / 5.2) | 1);
+  const archW = Math.min(2.8, (w * 0.78) / groundBays);
+  for (let b = 0; b < groundBays; b++) {
+    const x = -w * 0.4 + (w * 0.8 * (b + 0.5)) / groundBays;
+    const door = b === (groundBays - 1) / 2;
+    const ah = base * (door ? 0.82 : 0.68);
+    putWindow(g, door ? archW * 1.25 : archW, ah, x, door ? 0.15 : base * 0.14, d * 0.5, { reveal: 0.42, arch: true });
+  }
   const rows = Math.max(3, (spec.floors || 5) - 1);
   const bays = Math.max(3, Math.round(w / 4.4));
   const y0 = h * 0.2;
@@ -923,10 +943,47 @@ function bundFront(g, spec) {
       const x = -w * 0.38 + (w * 0.76 * (b + 0.5)) / bays;
       putWindow(g, Math.min(2.3, (w * 0.7) / bays), rowH * 0.62, x, y0 + row * rowH, d * 0.47, {
         reveal: 0.3,
-        pediment: row === 1 && b === Math.floor((bays - 1) / 2),
+        // the principal floor carries a pediment over every window
+        pediment: row === 1,
       });
     }
   }
+  // side elevations: the same floors, fewer and narrower bays
+  const sideBays = Math.max(2, Math.round((d * 0.8) / 4.6));
+  for (const sign of [-1, 1]) {
+    for (let row = 0; row < rows; row++) {
+      for (let b = 0; b < sideBays; b++) {
+        const z = -d * 0.36 + (d * 0.72 * (b + 0.5)) / sideBays;
+        putWindow(g, Math.min(1.9, (d * 0.6) / sideBays), rowH * 0.6, sign * w * 0.48, y0 + row * rowH, z, {
+          ax: 'x', sign, reveal: 0.26,
+        });
+      }
+    }
+  }
+  // roof balustrade: posts at the bays, balusters between
+  const railY = h + 0.2;
+  const railW = w * 1.0;
+  putBox(g, railW, 0.22, 0.5, 0, railY, d * 0.49, bundPlain);
+  putBox(g, railW, 0.2, 0.56, 0, railY + 1.0, d * 0.49, bundPlain);
+  const posts = bays + 1;
+  for (let i = 0; i < posts; i++) {
+    putBox(g, 0.5, 1.0, 0.5, -railW / 2 + 0.25 + ((railW - 0.5) * i) / (posts - 1), railY + 0.02, d * 0.49, bundPlain);
+  }
+  const n = Math.max(12, Math.floor(railW / 0.36));
+  const baluster = new THREE.CylinderGeometry(0.07, 0.11, 0.78, 6);
+  const balusters = new THREE.InstancedMesh(baluster, bundPlain, n);
+  balusters.castShadow = true;
+  balusters.receiveShadow = true;
+  balusters.frustumCulled = false;
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < n; i++) {
+    dummy.position.set(-railW / 2 + (i + 0.5) * (railW / n), railY + 0.61, d * 0.49);
+    dummy.updateMatrix();
+    balusters.setMatrixAt(i, dummy.matrix);
+  }
+  balusters.instanceMatrix.needsUpdate = true;
+  balusters.userData.part = 'bund-balustrade';
+  g.add(balusters);
   const cols = spec.cols || 0;
   if (cols > 0) {
     const y0c = h * (spec.colFrom || 0.2);
@@ -942,6 +999,9 @@ function bundFront(g, spec) {
       add(g, bell, bundPlain);
       putBox(g, r * 2.5, r * 0.36, r * 2.5, x, y0c + colH * 0.86 + r * 0.95, d * 0.52, bundPlain);
     }
+    // the entablature the order carries
+    const span = cols === 2 ? 7.2 : w * 0.78;
+    putBox(g, span, 0.55, 0.7, 0, y0c + colH * 0.86 + 0.95, d * 0.5, bundPlain);
   }
   if (spec.fins) {
     for (let i = 0; i < spec.fins; i++) {
@@ -953,11 +1013,27 @@ function bundFront(g, spec) {
   if (spec.pavilions) {
     const spots = spec.pavilions === 1 ? [0] : [-w * 0.32, w * 0.32];
     for (const x of spots) {
-      putBox(g, w * 0.14, 5.2, d * 0.26, x, h, 0, bundStone);
-      const cap = new THREE.ConeGeometry(w * 0.1, 3.4, 4);
-      cap.rotateY(Math.PI / 4);
-      cap.translate(x, h + 6.4, 0);
-      add(g, cap, bundPlain);
+      if (spec.cupolas) {
+        // a baroque turret: square drum, columned lantern stage, stone dome
+        const pw = w * 0.13;
+        const z = d * 0.3;
+        putBox(g, pw, 4.2, pw, x, h, z, bundStone);
+        putBox(g, pw * 1.12, 0.45, pw * 1.12, x, h + 4.2, z, bundPlain);
+        for (const [cx, cz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+          add(g, new THREE.CylinderGeometry(0.18, 0.2, 2.4, 8).translate(x + cx * pw * 0.38, h + 5.85, z + cz * pw * 0.38), bundPlain);
+        }
+        add(g, new THREE.CylinderGeometry(pw * 0.32, pw * 0.32, 2.4, 12).translate(x, h + 5.85, z), bundStone);
+        putBox(g, pw * 1.0, 0.35, pw * 1.0, x, h + 7.05, z, bundPlain);
+        const dome = add(g, new THREE.SphereGeometry(pw * 0.48, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 1.25, 1).translate(x, h + 7.4, z), bundPlain);
+        dome.userData.part = 'bund-cupola';
+        add(g, new THREE.CylinderGeometry(0.05, 0.14, 1.6, 6).translate(x, h + 7.4 + pw * 0.6 + 0.8, z), bundPlain);
+      } else {
+        putBox(g, w * 0.14, 5.2, d * 0.26, x, h, 0, bundStone);
+        const cap = new THREE.ConeGeometry(w * 0.1, 3.4, 4);
+        cap.rotateY(Math.PI / 4);
+        cap.translate(x, h + 6.4, 0);
+        add(g, cap, bundPlain);
+      }
     }
   }
   if (spec.dome) {
@@ -968,11 +1044,12 @@ function bundFront(g, spec) {
   return g;
 }
 
-// Shanghai Club, now the Waldorf: a long baroque front and two roof pavilions.
+// Shanghai Club, now the Waldorf: a long baroque front and two domed
+// turrets at the ends of the roof.
 export function club(h) {
   const g = new THREE.Group();
   const s = h / 34;
-  return bundFront(g, { w: 36 * s, d: 22 * s, floors: 6, floorH: 4.7 * s, cols: 6, pavilions: 2 });
+  return bundFront(g, { w: 36 * s, d: 22 * s, floors: 6, floorH: 4.7 * s, cols: 6, pavilions: 2, cupolas: true });
 }
 
 // Union Building, Bund 4: a renaissance granite block with an ionic portal.
