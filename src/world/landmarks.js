@@ -3,7 +3,9 @@ import { cityUniforms } from './materials.js';
 import { CROWN_RGB, SCHEME_RGB, pearlShow } from '../shared/show.js';
 import { beaconMat, clockMat } from './landmarks/common.js';
 import { beamMat, columnMat, legMat, pearl, pearlBand, pearlMat } from './landmarks/pearl.js';
-import { jinSpireMat, jinmao, magnolia, magnoliaShelf, shanghai, shanghaiCrownMat, swfc, swfcEdgeMat } from './landmarks/towers.js';
+import {
+  jinSpireMat, jinmao, jinmaoMaterial, magnolia, magnoliaShelf, shanghai, shanghaiCrownMat, swfc, swfcEdgeMat, swfcGlass,
+} from './landmarks/towers.js';
 import { asia, boc, bocom, bund18, bundPlain, bundStone, club, copperRoof, customs, customsWall, glazeRoof, hsbc, indochine, jardine, merchants, nisshin, peace, peaceSouth, russo, union, yokohama } from './landmarks/bund.js';
 
 // Self-made stand-ins for towers an extruded footprint cannot describe. The
@@ -31,9 +33,16 @@ function localRing(item, yaw) {
   });
 }
 
+// Materials whose shaders read the model's own axes or heights (the SWFC
+// skin, Jin Mao's floor grid, the Pearl's columns); merging them across
+// models would move their panel grids.
+export const LOCAL_AXIS_MATERIALS = new Set([swfcGlass, swfcEdgeMat, jinmaoMaterial(), columnMat, legMat]);
+
 export function createLandmarks(list) {
   const group = new THREE.Group();
   group.name = 'landmarks';
+  // Kept on the group: merging across models can empty the per-model groups.
+  group.userData.list = list || [];
   for (const item of list || []) {
     const build = BUILDERS[item.id];
     if (!build) continue;
@@ -59,6 +68,7 @@ export function syncPearlShow(hour, pin) {
   const rgb = SCHEME_RGB[show.scheme];
   const nxt = SCHEME_RGB[show.next];
   const mix = (i) => rgb[i] * (1 - show.fade) + nxt[i] * show.fade;
+  cityUniforms.uShowRGB.value.setRGB(mix(0), mix(1), mix(2));
   beamMat.uniforms.uColor.value.setRGB(mix(0), mix(1), mix(2));
   legMat.emissive.setRGB(mix(0) * 0.8, mix(1) * 0.8, mix(2) * 0.8);
   pearlBand.emissive.setRGB(mix(0), mix(1), mix(2));

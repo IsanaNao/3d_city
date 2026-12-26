@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { TILE, boundsFromBbox, makeProjection, tileKey, tileRect } from '../../src/shared/geo.js';
-import { KIND, LAND, PROP, ROAD } from '../../src/shared/kinds.js';
+import { KIND, LAND, PROP, ROAD, ROOF } from '../../src/shared/kinds.js';
 import { findLandmarks, hiddenByLandmark } from '../../src/shared/landmarks.js';
-import { collectBridges } from './bridges.mjs';
+import { collectBridges, projectWay, wayLength } from './bridges.mjs';
 import { mulberry32 } from '../../src/shared/rng.js';
 import { decodeTerrain, encodeTerrain, sampleGrid } from '../../src/shared/terrain.js';
 import { VERSION as TILE_VERSION, encodeTile } from '../../src/shared/tileformat.js';
@@ -169,7 +169,129 @@ function clipRings(rings, rect, areaRect) {
 // shows where that ramp is already below the water line, so the channel looks
 // like a grey beach. Flatten every wet cell to one bed and lift the smeared
 // bank back up to the street, leaving a flood wall instead of a slope.
-export function carveWater(grid, waters) {
+//
+// Garden ponds (Yuyuan's lake round the teahouse) are not the river: each
+// keeps its own surface just below the paving round it, carved a metre
+// deeper, instead of sinking to the Huangpu's bed as a pit. A water is the
+// river if it is the largest, at least 3 ha, or within 40 m of one that is.
+const POND_MAX = 30000;
+
+function nearRing(ring, other, dist) {
+  const d2 = dist * dist;
+  for (const [x, z] of ring) {
+    for (let i = 0; i < other.length; i++) {
+      const a = other[i];
+      const b = other[(i + 1) % other.length];
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const len = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / len));
+      if ((x - a[0] - dx * t) ** 2 + (z - a[1] - dz * t) ** 2 < d2) return true;
+    }
+  }
+  return false;
+}
+
+export function splitPonds(waters) {
+  const items = waters
+    .map((w) => ({ w, ring: w.rings?.[0] }))
+    .filter((item) => item.ring && item.ring.length >= 3)
+    .map((item) => ({ ...item, area: polygonArea(item.ring), box: ringBBox(item.ring) }));
+  if (!items.length) return { river: [], ponds: [] };
+  const largest = items.reduce((a, b) => (b.area > a.area ? b : a));
+  const river = items.filter((item) => item === largest || item.area >= POND_MAX);
+  const rest = items.filter((item) => !river.includes(item));
+  const ponds = [];
+  for (const item of rest) {
+    const close = river.some((r) => item.box.maxX > r.box.minX - 40 && item.box.minX < r.box.maxX + 40
+      && item.box.maxZ > r.box.minZ - 40 && item.box.minZ < r.box.maxZ + 40 && nearRing(item.ring, r.ring, 40));
+    (close ? river : ponds).push(item);
+  }
+  return { river: river.map((item) => item.w), ponds: ponds.map((item) => item.w) };
+}
+
+function pondRimLevel(grid, ring) {
+  // The rim: ground 10 to 30 m outside each vertex, away from the pond's
+  // centre. The 30 m DEM already dips over the pond, so nearer samples sit
+  // in its hollow; the upper quartile is the paving round it.
+  const [cx, cz] = centroid(ring);
+  const rim = [];
+  for (const [x, z] of ring) {
+    const dx = x - cx;
+    const dz = z - cz;
+    const len = Math.hypot(dx, dz) || 1;
+    for (const out of [10, 20, 30]) {
+      const h = sampleGrid(grid, x + (dx / len) * out, z + (dz / len) * out);
+      if (Number.isFinite(h)) rim.push(h);
+    }
+  }
+  if (!rim.length) return null;
+  rim.sort((a, b) => a - b);
+  return rim[Math.floor(rim.length * 0.75)] - 0.6;
+}
+
+function carvePonds(grid, ponds, wet = null) {
+  const { cols, rows, originX, originZ, step } = grid;
+  const out = [];
+  // OSM often draws one lake as several touching polygons; they share one
+  // surface or the water steps between them. The highest rim wins: a lower
+  // one is the DEM's hollow, and the banks are raised to it below.
+  const levels = ponds.map((pond) => pondRimLevel(grid, pond.rings[0]));
+  const group = ponds.map((_, i) => i);
+  const find = (i) => (group[i] === i ? i : (group[i] = find(group[i])));
+  for (let i = 0; i < ponds.length; i++) {
+    for (let j = i + 1; j < ponds.length; j++) {
+      if (nearRing(ponds[i].rings[0], ponds[j].rings[0], 15)) group[find(i)] = find(j);
+    }
+  }
+  const shared = new Map();
+  ponds.forEach((_, i) => {
+    if (levels[i] == null) return;
+    const g = find(i);
+    shared.set(g, Math.max(shared.get(g) ?? -Infinity, levels[i]));
+  });
+  for (let pi = 0; pi < ponds.length; pi++) {
+    const pond = ponds[pi];
+    const ring = pond.rings[0];
+    if (levels[pi] == null) continue;
+    const [cx, cz] = centroid(ring);
+    const level = shared.get(find(pi));
+    // Within 25 m outside, the DEM's hollow is filled back up to the
+    // paving, so the water has banks; the inside is carved below.
+    const box = ringBBox(ring);
+    const pad = 25;
+    for (let r = Math.max(0, Math.floor((box.minZ - pad - originZ) / step)); r < rows && originZ + r * step <= box.maxZ + pad; r++) {
+      for (let c = Math.max(0, Math.floor((box.minX - pad - originX) / step)); c < cols && originX + c * step <= box.maxX + pad; c++) {
+        const x = originX + c * step;
+        const z = originZ + r * step;
+        const i = r * cols + c;
+        if (!pointInPoly(x, z, ring) && nearRing([[x, z]], ring, pad)) grid.heights[i] = Math.max(grid.heights[i], level + 0.6);
+      }
+    }
+    pond.level = level;
+    out.push({ cx, cz, level, ring });
+  }
+  // Carve after every bank is raised, so a neighbour's bank never fills a pond.
+  for (const { ring, level } of out) {
+    const box = ringBBox(ring);
+    for (let r = Math.max(0, Math.floor((box.minZ - originZ) / step)); r < rows && originZ + r * step <= box.maxZ; r++) {
+      for (let c = Math.max(0, Math.floor((box.minX - originX) / step)); c < cols && originX + c * step <= box.maxX; c++) {
+        if (!pointInPoly(originX + c * step, originZ + r * step, ring)) continue;
+        const i = r * cols + c;
+        grid.heights[i] = Math.min(grid.heights[i], level - 1.0);
+        if (wet) wet[i] = 1;
+      }
+    }
+  }
+  return out.map(({ cx, cz, level }) => ({ cx, cz, level }));
+}
+
+export function carveWater(grid, allWaters) {
+  const { river: waters, ponds } = splitPonds(allWaters);
+  // Every cell carved under water, river or pond, so later passes (the road
+  // flattening) leave the channel alone.
+  const underWater = new Uint8Array(grid.cols * grid.rows);
+  const pondLevels = carvePonds(grid, ponds, underWater);
   const boxed = [];
   for (const w of waters) {
     const ring = w.rings?.[0];
@@ -236,12 +358,18 @@ export function carveWater(grid, waters) {
   const p80 = ringH.length ? ringH[Math.min(ringH.length - 1, Math.floor(ringH.length * 0.82))] : 11;
   const bank = Math.max(8, Math.min(16, p80));
 
-  for (const i of insideIdx) grid.heights[i] = bed;
+  for (const i of insideIdx) {
+    grid.heights[i] = bed;
+    underWater[i] = 1;
+  }
   for (let i = 0; i < n; i++) {
     if (dist[i] <= 0 || dist[i] > REACH) continue;
     if (grid.heights[i] < Math.min(bank - 2.2, 8.5)) grid.heights[i] = bank;
   }
-  return { waterLevel: bed + 1.75, bank };
+  // The DEM reads the city about ten metres above the river; on the Bund the
+  // promenade is only four to five metres above the water. The surface rides
+  // up to that freeboard, and the channel stays carved below it.
+  return { waterLevel: Math.max(bed + 1.75, bank - 5.5), bank, bed, ponds: pondLevels, underWater };
 }
 
 // Bund west bank and the Lujiazui shore get a hard wall. Other edges stay as they are.
@@ -471,6 +599,39 @@ function riverYaw(ring) {
   return { yaw, len: best };
 }
 
+// Yuyuan, its bazaar and the City God Temple: every low building in the
+// block between Renmin Road and Fangbang Road is Ming-Qing style, with
+// white plaster, timber and a grey tile roof whose eaves turn up. The
+// 25-storey hotel on the corner is left as it is.
+const YUYUAN = { minX: -1290, maxX: -860, minZ: 920, maxZ: 1320 };
+
+export function markClassical(buildings) {
+  let n = 0;
+  for (const b of buildings) {
+    const c = b.centroid || centroid(b.rings[0]);
+    if (c[0] < YUYUAN.minX || c[0] > YUYUAN.maxX || c[1] < YUYUAN.minZ || c[1] > YUYUAN.maxZ) continue;
+    const wall = b.topY - b.baseY;
+    if (wall > 40 || b.kind === KIND.LANDMARK) continue;
+    const teahouse = /湖心亭/.test(b.name || '');
+    if (teahouse) {
+      // Two storeys under two tiers of flying eaves.
+      b.storeys = 2;
+      b.topY = b.baseY + 7.2;
+    } else {
+      b.storeys = Math.max(1, Math.min(6, b.storeys || Math.round(wall / 3.6)));
+    }
+    const rise = teahouse ? 4.6 : Math.min(6, Math.max(2.2, Math.sqrt(b.area || 100) * 0.16));
+    b.kind = KIND.CLASSICAL;
+    b.roofShape = ROOF.CHINESE;
+    b.roofHeight = rise;
+    b.topY += rise;
+    if (!b.realColour) b.color = 0xd9d3c6;
+    b.roofColor = 0x33363a;
+    n += 1;
+  }
+  return n;
+}
+
 export function markBundRow(buildings) {
   const pool = [];
   for (const building of buildings) {
@@ -582,7 +743,24 @@ function junctionPoints(roads) {
   return [...count.entries()].filter(([, n]) => n >= 2).map(([key]) => at.get(key));
 }
 
-function placeProps(buildings, roads, land, sampleHeight, nearJunction, signals = []) {
+// The shopping streets among the named pedestrian ways (Nanjing Road, the
+// old town by Yuyuan): neon signs hang along them and the evening crowd
+// walks them. Quiet heritage lanes and the riverside belt are left alone.
+const SHOP_STREET = /南京|步行街|城隍庙|豫园|方浜|福佑|七浦/;
+
+export function collectShopStreets(elements, proj) {
+  const out = [];
+  for (const el of elements) {
+    if (el.type !== 'way' || el.tags?.highway !== 'pedestrian' || !SHOP_STREET.test(el.tags.name || '')) continue;
+    if (el.tags.area === 'yes' || el.tags.bridge || el.tags.tunnel) continue;
+    const points = projectWay(el, proj);
+    if (points.length < 2 || wayLength(points) < 60) continue;
+    out.push({ name: el.tags.name, points });
+  }
+  return out;
+}
+
+function placeProps(buildings, roads, land, sampleHeight, nearJunction, signals = [], rails = [], shopStreets = []) {
   const props = [];
   let trees = 0;
   let lamps = 0;
@@ -602,15 +780,16 @@ function placeProps(buildings, roads, land, sampleHeight, nearJunction, signals 
       if (p[1] < minZ) minZ = p[1];
       if (p[1] > maxZ) maxZ = p[1];
     }
-    shells.push({ ring, minX, maxX, minZ, maxZ });
+    shells.push({ ring, minX, maxX, minZ, maxZ, building });
   }
-  const insideBuilding = (px, pz) => {
+  const buildingAt = (px, pz) => {
     for (const shell of shells) {
       if (px < shell.minX || px > shell.maxX || pz < shell.minZ || pz > shell.maxZ) continue;
-      if (pointInPoly(px, pz, shell.ring)) return true;
+      if (pointInPoly(px, pz, shell.ring)) return shell.building;
     }
-    return false;
+    return null;
   };
+  const insideBuilding = (px, pz) => buildingAt(px, pz) !== null;
 
   const treeRoads = [
     ...roads.filter((road) => /中山东/.test(road.name || '')),
@@ -741,6 +920,85 @@ function placeProps(buildings, roads, land, sampleHeight, nearJunction, signals 
     }
   }
 
+  // Blade signs: every few metres along a shopping street, find the facade
+  // on each side and hang a tall sign off it, edge-on to the street so the
+  // lettering faces people walking along it.
+  let neon = 0;
+  for (const street of shopStreets) {
+    const pts = street.points;
+    let walked = 0;
+    let next = 6;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.5) continue;
+      const dx = (b[0] - a[0]) / len;
+      const dz = (b[1] - a[1]) / len;
+      while (next < walked + len) {
+        const t = next - walked;
+        const x = a[0] + dx * t;
+        const z = a[1] + dz * t;
+        for (const s of [-1, 1]) {
+          const rng = mulberry32(Math.round(x * 7 + z * 13 + s * 5));
+          if (rng() < 0.3) continue;
+          let hit = null;
+          let d = 2;
+          for (; d < 32; d += 0.5) {
+            hit = buildingAt(x - dz * s * d, z + dx * s * d);
+            if (hit) break;
+          }
+          if (!hit) continue;
+          const tall = hit.topY - hit.baseY;
+          if (tall < 9) continue;
+          const h = Math.min(16, Math.max(5, tall - 7)) * (0.7 + rng() * 0.3);
+          const out = d - 1.05;
+          props.push({
+            kind: PROP.NEON,
+            variant: Math.floor(rng() * 16),
+            x: x - dz * s * out,
+            y: hit.baseY + 4.5 + h / 2,
+            z: z + dx * s * out,
+            rot: Math.atan2(dx, dz),
+            scale: 1.7,
+            extra: h,
+          });
+          neon += 1;
+        }
+        next += 9 + (neon % 3) * 2;
+      }
+      walked += len;
+    }
+  }
+
+  // Elevated metro (lines 3/4, 16, the maglev) stands on a row of columns.
+  for (const rail of rails) {
+    if (!rail.bridge) continue;
+    let walked = 0;
+    let nextPier = 12;
+    for (let i = 1; i < rail.points.length; i++) {
+      const a = rail.points[i - 1];
+      const b = rail.points[i];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.5) continue;
+      while (nextPier < walked + len) {
+        const t = (nextPier - walked) / len;
+        const x = a[0] + (b[0] - a[0]) * t;
+        const z = a[1] + (b[1] - a[1]) * t;
+        const deck = rail.y[i - 1] + (rail.y[i] - rail.y[i - 1]) * t - 1.1;
+        const clearance = deck - sampleHeight(x, z);
+        if (clearance > 2.2 && !blocked(x, z)) {
+          props.push({
+            kind: PROP.PIER, variant: 0, x, y: sampleHeight(x, z), z,
+            rot: Math.atan2(b[0] - a[0], b[1] - a[1]), scale: 0.6, extra: clearance,
+          });
+        }
+        nextPier += 30;
+      }
+      walked += len;
+    }
+  }
+
   for (const signal of signals) {
     let rot = 0;
     let best = 36 * 36;
@@ -773,13 +1031,16 @@ function placeProps(buildings, roads, land, sampleHeight, nearJunction, signals 
     const area = polygonArea(ring);
     if (area < 80 || area > 250000) continue;
     const box = ringBBox(ring);
-    const spacing = area > 80000 ? 18 : 14;
+    // Small walled gardens (Yu Garden) are thick with trees; big parks are open.
+    const spacing = area > 80000 ? 18 : area < 25000 ? 9 : 14;
     const rng = mulberry32(Math.round(box.minX * 10 + box.minZ));
-    for (let x = box.minX; x <= box.maxX && trees < 5600; x += spacing) {
-      for (let z = box.minZ; z <= box.maxZ && trees < 5600; z += spacing) {
+    // The street trees used to take most of a 5600 cap, so the parks met
+    // last, Yu Garden among them, got none.
+    for (let x = box.minX; x <= box.maxX && trees < 12000; x += spacing) {
+      for (let z = box.minZ; z <= box.maxZ && trees < 12000; z += spacing) {
         const jx = x + (rng() - 0.5) * spacing * 0.8;
         const jz = z + (rng() - 0.5) * spacing * 0.8;
-        if (!pointInPoly(jx, jz, ring) || blocked(jx, jz)) continue;
+        if (!pointInPoly(jx, jz, ring) || blocked(jx, jz) || insideBuilding(jx, jz)) continue;
         props.push({
           kind: PROP.TREE, variant: Math.floor(rng() * 3), x: jx, y: sampleHeight(jx, jz), z: jz,
           rot: rng() * 6.28, scale: 1.05 + rng() * 0.7, extra: 1,
@@ -810,7 +1071,11 @@ function placeProps(buildings, roads, land, sampleHeight, nearJunction, signals 
         extra: variant === 1 ? span * 1.05 : span * 0.78,
       });
     }
-    if (building.kind !== KIND.HISTORIC && height > 14 && building.area > 50 && !building.roofShape) {
+    // The centroid of an L, a ring or a courtyard block can fall outside the
+    // roof, which left plant rooms hanging in the air beside the tower.
+    const onRoof = (x, z, r = 0) => [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].every(([dx, dz]) =>
+      pointInPoly(x + dx, z + dz, outer) && !building.rings.slice(1).some((hole) => pointInPoly(x + dx, z + dz, hole)));
+    if (building.kind !== KIND.HISTORIC && height > 14 && building.area > 50 && !building.roofShape && onRoof(c[0], c[1], 3)) {
       if (height > 220) {
         props.push({ kind: PROP.PENTHOUSE, variant: 1, x: c[0], y: building.topY, z: c[1], rot: 0, scale: 7, extra: 14 });
       } else {
@@ -823,6 +1088,7 @@ function placeProps(buildings, roads, land, sampleHeight, nearJunction, signals 
       for (let i = 0; i < n; i++) {
         const ang = rng() * Math.PI * 2;
         const rad = 1.5 + rng() * 4;
+        if (!onRoof(c[0] + Math.cos(ang) * rad, c[1] + Math.sin(ang) * rad, 1.5)) continue;
         props.push({
           kind: rng() > 0.5 ? PROP.AC : PROP.TANK,
           variant: 0,
@@ -976,7 +1242,7 @@ const holds = (bbox, [lon, lat]) => !!bbox && lon > bbox.west && lon < bbox.east
 // The two close views frame the tallest building from the west and from
 // the south-east. They are named after the Bund and Lujiazui only when the
 // area holds them; a box elsewhere in the city got buttons with those names.
-export function cameraPresets(buildings, bounds, bbox = null) {
+export function cameraPresets(buildings, bounds, bbox = null, landmarks = []) {
   let focus = null;
   for (const building of buildings) {
     const h = building.topY - building.baseY;
@@ -990,6 +1256,22 @@ export function cameraPresets(buildings, bounds, bbox = null) {
     };
   }
   const span = Math.max(bounds.maxX - bounds.minX, 480);
+  // 外滩 is the view from the Bund across to Lujiazui. Placed off the
+  // tallest tower alone it stood 460 m west of it, still in Pudong.
+  const at = (id) => landmarks.find((item) => item.id === id);
+  const customs = at('customs');
+  const pearl = at('pearl');
+  const tower = at('shanghai');
+  const bundFromLandmarks = !!(customs && pearl && tower);
+  const bund = bundFromLandmarks
+    ? {
+      position: [customs.x + 80, 40, customs.z - 40],
+      target: [(pearl.x + tower.x) / 2 - 60, 150, (pearl.z + tower.z) / 2 - 60],
+    }
+    : {
+      position: [focus.x - 460, 130, focus.z + 150],
+      target: [focus.x, Math.min(120, focus.h * 0.18), focus.z],
+    };
   return [
     {
       id: 'overview',
@@ -998,9 +1280,10 @@ export function cameraPresets(buildings, bounds, bbox = null) {
       target: [focus.x, Math.min(70, focus.h * 0.1), focus.z - span * 0.04],
     },
     {
-      ...(holds(bbox, BUND) ? { id: 'bund', name: '外滩' } : { id: 'west', name: '西侧近景' }),
-      position: [focus.x - 460, 130, focus.z + 150],
-      target: [focus.x, Math.min(120, focus.h * 0.18), focus.z],
+      // From the Bund's own landmarks when the area has them; otherwise off
+      // the tallest building, named after the Bund only inside it.
+      ...(bundFromLandmarks || holds(bbox, BUND) ? { id: 'bund', name: '外滩' } : { id: 'west', name: '西侧近景' }),
+      ...bund,
     },
     {
       ...(holds(bbox, LUJIAZUI) ? { id: 'lujiazui', name: '陆家嘴' } : { id: 'southeast', name: '东南近景' }),
@@ -1049,8 +1332,16 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   const parsed = parseCity(elements, proj, sampleHeight);
   const bundFrame = inBundFrame(area.origin);
   bankQuays(parsed.land, { bundFrame });
+  // The second parse makes new features; a pond finds its level by centre.
+  for (const feature of parsed.land) {
+    if (feature.kind !== LAND.WATER || !feature.rings?.[0]) continue;
+    const [cx, cz] = centroid(feature.rings[0]);
+    const pond = hydro?.ponds.find((p) => Math.hypot(p.cx - cx, p.cz - cz) < 2);
+    if (pond) feature.level = pond.level;
+  }
   const embankments = trimEmbankments(collectEmbankments(parsed.land, { bundFrame }), areaRect);
   markBundRow(parsed.buildings);
+  markClassical(parsed.buildings);
   const tagged = parsed.buildings.filter((b) => b.realColour).length;
   const roofs = parsed.buildings.filter((b) => b.roofColor != null).length;
   console.log(`OSM colour or material on ${tagged} of ${parsed.buildings.length} buildings, roof:colour on ${roofs}`);
@@ -1059,6 +1350,15 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   const draped = [];
   for (const road of parsed.roads) {
     for (const part of clipPolyline(road.points, areaRect)) {
+      if (road.zigzag && hydro?.ponds.length) {
+        // Keep every turn, and sit the deck 0.75 m over the pond it crosses.
+        const mid = part[part.length >> 1];
+        const pond = hydro.ponds.reduce((a, b) => (Math.hypot(b.cx - mid[0], b.cz - mid[1]) < Math.hypot(a.cx - mid[0], a.cz - mid[1]) ? b : a));
+        if (Math.hypot(pond.cx - mid[0], pond.cz - mid[1]) < 120) {
+          draped.push({ ...road, points: part, y: part.map(() => pond.level + 0.75) });
+          continue;
+        }
+      }
       const points = resamplePolyline(part, 16, road.drive ? isJunction : null);
       if (points.length < 2 || polylineLength(points) < (road.drive ? 0.5 : 4)) continue;
       const lifts = liftAlong(road, points);
@@ -1067,18 +1367,22 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       draped.push({ ...road, points, y });
     }
   }
-  flattenTerrainUnderRoads(carved, draped);
+  flattenTerrainUnderRoads(carved, draped, hydro?.underWater);
 
   const graph = buildRoadGraph(draped, parsed.signals, isJunction);
   const railPieces = [];
+  // The metro in the core runs underground. Drawing its tunnels on the
+  // surface laid black track (blue-lit at night) across streets and roofs and
+  // ran trains down the middle of roads, so only surface and elevated track
+  // is kept.
   for (const rail of parsed.rails) {
+    if (rail.tunnel) continue;
     for (const part of clipPolyline(rail.points, areaRect)) {
       const points = resamplePolyline(part, 18);
       if (polylineLength(points) < 30) continue;
       const y = points.map(([x, z]) => {
         const ground = sampleDeck(x, z);
         if (rail.bridge) return ground + 7;
-        if (rail.tunnel) return ground + 0.5;
         return ground + 0.35;
       });
       railPieces.push({ ...rail, points, y });
@@ -1105,8 +1409,9 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   }
   const keptBuildings = parsed.buildings.filter((building) => !hiddenByLandmark(building, landmarks));
   const bridges = collectBridges(elements, proj, sampleDeck);
+  const shopStreets = collectShopStreets(elements, proj);
   const nearJunction = pointProximity(junctionPoints(draped));
-  const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, nearJunction, parsed.signals);
+  const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, nearJunction, parsed.signals, rails, shopStreets);
 
   const buckets = createBuckets();
   for (const building of keptBuildings) {
@@ -1132,7 +1437,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
         const h = ensureWinding(clipPolygon(hole, rect), false);
         if (h.length >= 3 && polygonArea(h) > 2) rings.push(h);
       }
-      buckets.get(tx, tz).land.push({ kind: feature.kind, rings });
+      buckets.get(tx, tz).land.push({ kind: feature.kind, rings, level: feature.level });
     }
   }
   const awayFromJunction = (points, ys) => {
@@ -1189,7 +1494,13 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     appendStrip(buckets, mark.points, mark.y, mark.width / 2, ROAD.CROSSWALK, 10 + mark.width, areaRect);
   }
   for (const line of rails) {
-    appendStrip(buckets, line.points, line.y, 1.7, ROAD.RAIL, line.tunnel ? 2 : 0, areaRect);
+    appendStrip(buckets, line.points, line.y, 1.7, ROAD.RAIL, 0, areaRect);
+    if (line.bridge) {
+      // A concrete trough under the track, so the viaduct is not a sheet.
+      const deck = line.y.map((y) => y - 1.1);
+      appendStrip(buckets, line.points, deck, 2.1, ROAD.MOTORWAY, 1, areaRect);
+      appendSkirt(buckets, line.points, line.y.map((y) => y + 0.4), 2.1, 1.5, areaRect);
+    }
   }
   for (const prop of props) {
     if (prop.x < areaRect.minX || prop.x > areaRect.maxX || prop.z < areaRect.minZ || prop.z > areaRect.maxZ) continue;
@@ -1211,7 +1522,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     });
   }
 
-  const presets = cameraPresets(parsed.buildings, bounds, area.bbox);
+  const presets = cameraPresets(parsed.buildings, bounds, area.bbox, landmarks);
   const manifest = {
     id: area.id,
     name: area.name,
@@ -1222,6 +1533,8 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     bbox: area.bbox,
     bounds,
     waterLevel,
+    // The carved channel floor; the terrain is painted as river below it + 2 m.
+    riverBed: hydro ? hydro.bed : null,
     terrain: {
       file: 'terrain.bin',
       originX: carved.originX,
@@ -1235,7 +1548,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       const [bx, bz] = b.split('_').map(Number);
       return az - bz || ax - bx;
     }),
-    files: { roads: 'roads.json', rails: 'rails.json' },
+    files: { roads: 'roads.json', rails: 'rails.json', skyline: 'skyline.json' },
     counts: {
       buildings: keptBuildings.length,
       landmarks: landmarks.length,
@@ -1255,6 +1568,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       id, name, kind, style, towerH, mainSpan, points,
     })),
     embankments,
+    shopStreets: shopStreets.map((street) => ({ name: street.name, points: street.points.map(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10]) })),
     riverCenter: riverCenterline(parsed.land),
     generatedAt: new Date().toISOString(),
     attribution: {
@@ -1277,6 +1591,7 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     manifest, tiles, terrain: carved,
     roads: { nodes: graph.nodes, edges: graph.edges, walks: sidewalkWalks(draped) },
     rails: railJson,
+    skyline: skylineBoxes(keptBuildings),
   };
 }
 
@@ -1299,7 +1614,9 @@ function relaxStreetGrade(points, y) {
   return y.map((_, i) => y[a] + grade * (cum[i] - cum[a]));
 }
 
-function flattenTerrainUnderRoads(grid, roads) {
+// A street's grade spreads 20 m either side; it stops at the water's edge, or
+// the Bund's approach to the Waibaidu Bridge fills the Suzhou Creek mouth.
+function flattenTerrainUnderRoads(grid, roads, wet = null) {
   const { cols, rows, originX, originZ, step } = grid;
   const original = Float32Array.from(grid.heights);
   const best = new Float32Array(grid.heights.length);
@@ -1332,6 +1649,7 @@ function flattenTerrainUnderRoads(grid, roads) {
             if (dist > reach) continue;
             const influence = dist <= half ? 1 : 1 - (dist - half) / apron;
             const idx = r * cols + c;
+            if (wet && wet[idx]) continue;
             if (influence > weight[idx]) {
               weight[idx] = influence;
               best[idx] = y;
@@ -1439,12 +1757,52 @@ function sidewalkWalks(roads) {
   return walks;
 }
 
+// One oriented box per building across the whole area, for the stand-in
+// skyline drawn where a tile is not streamed in. The box takes the edge
+// direction that gives the smallest footprint rectangle.
+export function skylineBoxes(buildings) {
+  const out = [];
+  for (const building of buildings) {
+    const ring = building.rings?.[0];
+    const h = building.topY - building.baseY;
+    if (!ring || ring.length < 3 || h < 4 || (building.area || 0) < 60) continue;
+    let best = null;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 1) continue;
+      const ux = (b[0] - a[0]) / len;
+      const uz = (b[1] - a[1]) / len;
+      let u0 = Infinity; let u1 = -Infinity; let v0 = Infinity; let v1 = -Infinity;
+      for (const p of ring) {
+        const u = p[0] * ux + p[1] * uz;
+        const v = -p[0] * uz + p[1] * ux;
+        if (u < u0) u0 = u; if (u > u1) u1 = u;
+        if (v < v0) v0 = v; if (v > v1) v1 = v;
+      }
+      const area = (u1 - u0) * (v1 - v0);
+      if (!best || area < best.area) best = { area, ux, uz, u0, u1, v0, v1 };
+    }
+    if (!best) continue;
+    const cu = (best.u0 + best.u1) / 2;
+    const cv = (best.v0 + best.v1) / 2;
+    const x = cu * best.ux - cv * best.uz;
+    const z = cu * best.uz + cv * best.ux;
+    const r1 = (v) => Math.round(v * 10) / 10;
+    out.push(r1(x), r1(z), r1(best.u1 - best.u0), r1(best.v1 - best.v0),
+      Math.round(Math.atan2(-best.uz, best.ux) * 1000) / 1000, r1(building.baseY), r1(h), building.kind);
+  }
+  return out;
+}
+
 export function writeCity(result, area) {
   fs.mkdirSync(area.outDir, { recursive: true });
   fs.writeFileSync(path.join(area.outDir, 'manifest.json'), JSON.stringify(result.manifest, null, 2));
   fs.writeFileSync(path.join(area.outDir, 'terrain.bin'), encodeTerrain(result.terrain));
   fs.writeFileSync(path.join(area.outDir, 'roads.json'), JSON.stringify(result.roads));
   fs.writeFileSync(path.join(area.outDir, 'rails.json'), JSON.stringify(result.rails));
+  fs.writeFileSync(path.join(area.outDir, 'skyline.json'), JSON.stringify({ stride: 8, boxes: result.skyline }));
   for (const [key, tile] of result.tiles) {
     fs.writeFileSync(path.join(area.outDir, `t_${key}.bin`), encodeTile(tile));
   }

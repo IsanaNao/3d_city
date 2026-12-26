@@ -320,6 +320,98 @@ export function signMesh(props, atlas) {
   return mesh;
 }
 
+// Vertical neon for the shopping streets: sixteen generic shop trades in
+// lit tubes on a dark board, one 128 px column each.
+const NEON_NAMES = ['百货', '钟表眼镜', '丝绸', '鞋帽', '茶叶', '药房', '照相', '书店',
+  '酒家', '糕点', '服装', '电器', '乐器', '旅社', '金银首饰', '食品'];
+const NEON_COLORS = ['#ff3b5c', '#3be8ff', '#ff6bd6', '#ffd23b', '#5bff7a', '#4f8bff', '#ff8a2b', '#f4f4ff'];
+
+let neonAtlas = null;
+export function makeNeonAtlas() {
+  if (neonAtlas) return neonAtlas;
+  const canvas = document.createElement('canvas');
+  canvas.width = 2048;
+  canvas.height = 1024;
+  const g = canvas.getContext('2d');
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  NEON_NAMES.forEach((name, i) => {
+    const x = i * 128;
+    const col = NEON_COLORS[(i * 5) % NEON_COLORS.length];
+    g.fillStyle = '#16121a';
+    g.fillRect(x, 0, 128, 1024);
+    // Tube outline round the board.
+    g.strokeStyle = col;
+    g.lineWidth = 5;
+    g.strokeRect(x + 9, 10, 110, 1004);
+    const step = Math.min(200, 920 / name.length);
+    g.font = `900 ${Math.round(Math.min(100, step * 0.86))}px "Microsoft YaHei", "WenQuanYi Micro Hei", "Droid Sans Fallback", sans-serif`;
+    g.shadowColor = col;
+    g.shadowBlur = 14;
+    g.fillStyle = col;
+    [...name].forEach((ch, k) => g.fillText(ch, x + 64, 512 + (k - (name.length - 1) / 2) * step));
+    // A white core makes the lettering read as lit tube, not paint.
+    g.shadowBlur = 0;
+    g.fillStyle = 'rgba(255,255,255,0.55)';
+    g.font = g.font.replace('900', '700');
+    [...name].forEach((ch, k) => g.fillText(ch, x + 64, 512 + (k - (name.length - 1) / 2) * step));
+  });
+  neonAtlas = new THREE.CanvasTexture(canvas);
+  neonAtlas.colorSpace = THREE.SRGBColorSpace;
+  neonAtlas.anisotropy = 4;
+  return neonAtlas;
+}
+
+let sharedNeonMaterial = null;
+export function neonMaterial() {
+  if (sharedNeonMaterial) return sharedNeonMaterial;
+  const atlas = makeNeonAtlas();
+  sharedNeonMaterial = new THREE.MeshLambertMaterial({
+    map: atlas,
+    emissive: new THREE.Color('#ffffff'),
+    emissiveMap: atlas,
+    emissiveIntensity: 0.3,
+  });
+  sharedNeonMaterial.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute float aSign;`)
+      .replace('#include <uv_vertex>', `#include <uv_vertex>
+        #ifdef USE_MAP
+          vMapUv = uv * vec2(0.0625, 1.0) + vec2(aSign * 0.0625, 0.0);
+        #endif
+        #ifdef USE_EMISSIVEMAP
+          vEmissiveMapUv = uv * vec2(0.0625, 1.0) + vec2(aSign * 0.0625, 0.0);
+        #endif`);
+  };
+  sharedNeonMaterial.customProgramCacheKey = () => 'sh-neon-2';
+  return sharedNeonMaterial;
+}
+
+export function neonMesh(props) {
+  if (!props.length) return null;
+  // Two faces back to back, so the lettering reads the right way round from
+  // either end of the street.
+  const geo = mergeGeometries([
+    new THREE.PlaneGeometry(1, 1).translate(0, 0, 0.03),
+    new THREE.PlaneGeometry(1, 1).rotateY(Math.PI).translate(0, 0, -0.03),
+  ]);
+  const signs = new Float32Array(props.length);
+  props.forEach((prop, i) => { signs[i] = prop.variant % 16; });
+  geo.setAttribute('aSign', new THREE.InstancedBufferAttribute(signs, 1));
+  const mesh = new THREE.InstancedMesh(geo, neonMaterial(), props.length);
+  const dummy = new THREE.Object3D();
+  props.forEach((prop, i) => {
+    dummy.position.set(prop.x, prop.y, prop.z);
+    dummy.rotation.set(0, prop.rot || 0, 0);
+    dummy.scale.set(prop.scale || 1.7, prop.extra || 8, 1);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+  });
+  mesh.instanceMatrix.needsUpdate = true;
+  return mesh;
+}
+
 export function lampHeadMaterial() {
   return new THREE.MeshStandardMaterial({
     color: 0xfff1cc,

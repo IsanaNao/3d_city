@@ -1,7 +1,7 @@
 // Pull the three named crossings out of OSM so the client can hang a truss
 // or a cable fan on the real centreline. The carriageway itself stays a road.
 
-function wayLength(points) {
+export function wayLength(points) {
   let len = 0;
   for (let i = 1; i < points.length; i++) {
     len += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
@@ -9,7 +9,7 @@ function wayLength(points) {
   return len;
 }
 
-function projectWay(el, proj) {
+export function projectWay(el, proj) {
   const points = [];
   for (const g of el.geometry || []) {
     if (!Number.isFinite(g?.lon) || !Number.isFinite(g?.lat)) continue;

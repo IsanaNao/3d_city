@@ -3,7 +3,8 @@ import test from 'node:test';
 import { makeProjection } from '../../src/shared/geo.js';
 import { approachIsGreen, carPose, createSim, prepareGraph, stepSim } from '../../src/sim/traffic.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
-import { LAND } from '../../src/shared/kinds.js';
+import { LAND, PROP } from '../../src/shared/kinds.js';
+import { shopStreetLanes } from '../../src/sim/crowd.js';
 import { bankQuays, cameraPresets, carveWater, collectEmbankments, compileDataset, inBundFrame, settleGround } from '../pipeline/compile.mjs';
 import { liftAlong, parseCity } from '../pipeline/osm.mjs';
 import { clipPolygon, finalizeRing, offsetPolyline, polygonArea, resamplePolyline } from '../pipeline/geom.mjs';
@@ -251,6 +252,13 @@ test('a tiny city compiles into decodable chunks', () => {
     way(5, { natural: 'water', name: '黄浦江' }, square(20, -70, 70, 70)),
     way(6, { leisure: 'park', name: '外滩公园' }, square(-90, -70, -50, -30)),
     way(7, { railway: 'subway', ref: '2', tunnel: 'yes' }, [[-15, -120], [-15, 120]]),
+    way(8, { railway: 'subway', ref: '4', bridge: 'yes' }, [[-150, -100], [-150, 120]]),
+    way(10, { railway: 'station', name: '陆家嘴' }, square(-140, -10, -130, 20)),
+    // A U-shaped block: its centroid is in the open courtyard.
+    // A shopping street with a shop row along its south side.
+    way(12, { highway: 'pedestrian', name: '南京东路' }, [[-120, -160], [-40, -160]]),
+    way(13, { building: 'retail', height: '24' }, square(-120, -175, -40, -166)),
+    way(11, { building: 'office', height: '30' }, [[-120, 60], [-60, 60], [-60, 110], [-70, 110], [-70, 70], [-110, 70], [-110, 110], [-120, 110], [-120, 60]]),
   ];
   const grid = {
     originX: -400, originZ: -400, step: 40, cols: 20, rows: 20,
@@ -272,9 +280,32 @@ test('a tiny city compiles into decodable chunks', () => {
   const east = city.roads.edges.find((edge) => edge.points[0] < -50 && edge.points[3] > edge.points[0]);
   assert.ok(east, 'eastbound edge exists');
   assert.ok(east.points[2] > 30, 'eastbound lane is south of z=30');
+  // Underground metro and station outlines are not drawn; the viaduct is, on columns.
   assert.equal(city.rails.lines.length, 1);
-  assert.equal(city.rails.lines[0].tunnel, true);
+  assert.equal(city.rails.lines[0].bridge, true);
+  const piers = [...city.tiles.values()].flatMap((t) => t.props).filter((p) => Math.abs(p.x + 150) < 1);
+  assert.ok(piers.length >= 4, `viaduct piers: ${piers.length}`);
+  // Neon blade signs hang off the shop row, between it and the street.
+  const neon = [...city.tiles.values()].flatMap((t) => t.props).filter((p) => p.kind === PROP.NEON);
+  assert.ok(neon.length >= 4, `neon signs: ${neon.length}`);
+  for (const sign of neon) {
+    assert.ok(sign.z < -160 && sign.z > -166, `sign off the facade at z=${sign.z}`);
+    assert.ok(sign.y - sign.extra / 2 > 4, 'sign clears the shopfronts');
+  }
+  assert.deepEqual(city.manifest.shopStreets.map((st) => st.name), ['南京东路']);
+  const lanes = shopStreetLanes(city.manifest.shopStreets, () => 3);
+  assert.equal(lanes.length, 4);
+  assert.ok(lanes.every((lane) => lane.points[1] === 3.05 && lane.weight > 1));
+  // No plant room or tank stands in the U's open courtyard.
+  const floating = [...city.tiles.values()].flatMap((t) => t.props)
+    .filter((p) => p.y > 20 && p.x > -110 && p.x < -70 && p.z > 72 && p.z < 110);
+  assert.equal(floating.length, 0);
   assert.ok(city.manifest.waterLevel != null);
+  // The primary road runs across the water at z=30; its grade does not
+  // spread over the channel and fill it back in.
+  const t = city.terrain;
+  const under = t.heights[Math.round((40 - t.originZ) / t.step) * t.cols + Math.round((40 - t.originX) / t.step)];
+  assert.ok(under < city.manifest.waterLevel, `bed under the road at ${under}`);
   assert.equal(typeof city.manifest.tileVersion, 'number');
   assert.ok(Array.isArray(city.manifest.bridges));
   const tile = city.tiles.values().next().value;
@@ -360,7 +391,8 @@ test('a sloped river is cut to one bed and the smeared bank is raised', () => {
   heights[2 * cols + 6] = 3;
   const grid = { originX: 0, originZ: 0, step, cols, rows, heights };
   const hydro = carveWater(grid, [{ rings: [[[64, 16], [112, 16], [112, 96], [64, 96]]] }]);
-  assert.ok(hydro.waterLevel < 6);
+  // The surface sits a promenade's height under the bank, not at the DEM's river reading.
+  assert.ok(Math.abs(hydro.bank - hydro.waterLevel - 5.5) < 0.01, `freeboard ${hydro.bank - hydro.waterLevel}`);
   const bed = [];
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -459,6 +491,34 @@ test('worker pose buffers match the simulation and segments cover every edge', a
     assert.ok(Number.isFinite(people[0]));
   }
   assert.equal(roadSegmentBuffer(roads).length, 2 * 2 * 4);
+});
+
+test('the river carries big lit cruise boats as well as launches', async () => {
+  const { createBoats, boatPose } = await import('../../src/sim/crowd.js');
+  const line = Array.from({ length: 40 }, (_, i) => [-880, -1200 + i * 60]);
+  const boats = createBoats(0.45, line);
+  const cruise = boats.filter((b) => b.cruise);
+  assert.ok(cruise.length >= 6, `${cruise.length} cruise boats`);
+  assert.ok(boats.length - cruise.length >= 6, 'launches stay on the river too');
+  // Every boat sits on the water, inside the channel.
+  for (const b of boats) {
+    const p = boatPose(b);
+    assert.ok(Math.abs(p.y - 0.6) < 0.5);
+    assert.ok(Math.abs(p.x + 880) < 120, `boat at x ${p.x}`);
+  }
+});
+
+test('promenade strollers walk both ways and favour the Bund', async () => {
+  const { createPromenade, personPose, stepCrowd } = await import('../../src/sim/crowd.js');
+  const lane = (x, bund) => ({ bund, points: [x, 8, -600, x, 8, 0, x, 8, 600] });
+  const crowd = createPromenade([lane(-1100, true), lane(-700, false)], { count: 500 });
+  const onBund = crowd.people.filter((p) => personPose(p).x < -900).length;
+  assert.ok(onBund > crowd.people.length * 0.7, `${onBund} of ${crowd.people.length} on the Bund`);
+  const before = crowd.people.map((p) => personPose(p).z);
+  stepCrowd(crowd, 2);
+  const moves = crowd.people.map((p, i) => personPose(p).z - before[i]).filter((d) => Math.abs(d) < 10);
+  assert.ok(moves.some((d) => d > 0.5) && moves.some((d) => d < -0.5), 'people walk both ways');
+  assert.ok(crowd.people.every((p) => Math.abs(personPose(p).y - 8) < 0.2), 'on the deck');
 });
 
 test('close views are named after the Bund and Lujiazui only when the area holds them', () => {

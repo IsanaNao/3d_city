@@ -388,6 +388,17 @@ test('a low building that shares a tower name keeps its own look', () => {
   assert.equal(annexe.color[0].toFixed(3), (0xcc / 255).toFixed(3));
 });
 
+test('the riverfront light show runs on the evening clock and obeys the pin', async () => {
+  const { lightShow } = await import('../../src/shared/sun.js');
+  assert.equal(lightShow(14, ''), 0);
+  assert.equal(lightShow(19.5, ''), 0);
+  assert.equal(lightShow(20.5, ''), 1);
+  assert.equal(lightShow(23, ''), 0);
+  assert.ok(lightShow(20.05, '') > 0 && lightShow(20.05, '') < 1, 'fades in');
+  assert.equal(lightShow(14, 'on'), 1);
+  assert.equal(lightShow(20.5, 'off'), 0);
+});
+
 test('the Shanghai clock displays every minute of the day without rounding backwards', () => {
   for (let h = 0; h < 24; h++) {
     for (let m = 0; m < 60; m++) {

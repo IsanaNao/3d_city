@@ -119,6 +119,63 @@ export function createPersonFleet(count) {
 
 export const WAKE_LAYER = 2;
 
+// Huangpu sightseeing boats: a 46 m hull, navy below the rubbing strake and
+// white above, with three stepped decks. By night the deck windows glow and an
+// LED line runs along every deck edge, each boat in its own colour, which is
+// what the river looks like from the Bund in films and photographs.
+const CRUISE_TRIM = [0xffc870, 0xffffff, 0x7fc8ff, 0xff5fb4, 0xffd23c, 0x8cffb4];
+
+export function createCruiseFleet(count) {
+  const boxes = [
+    [46, 1.4, 9.2, 0, 0.5, 0x1d2a44],
+    [46.2, 1.5, 9.3, 0, 1.9, 0xf2efe8],
+    [38, 2.6, 8.2, -1.5, 3.95, 0xf4f1ea],
+    [28, 2.4, 7.2, -3.5, 6.45, 0xeeeae2],
+    [13, 1.8, 6, -6, 8.55, 0xe6e2da],
+  ].map(([l, h, w, x, y, c]) => paint(new THREE.BoxGeometry(l, h, w).translate(x, y, 0), c));
+  // A rounded-off bow: a wedge on the hull.
+  const bow = paint(new THREE.CylinderGeometry(0.1, 4.65, 2.9, 3, 1).rotateZ(-Math.PI / 2).translate(24.2, 1.2, 0), 0xf2efe8);
+  const body = new THREE.InstancedMesh(mergeGeometries([...boxes, bow]), new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.5, metalness: 0.1,
+  }), count);
+  // Window bands on both decks, a hair proud of the cabin sides.
+  const winMat = new THREE.MeshStandardMaterial({
+    color: 0x26303a, roughness: 0.12, metalness: 0.5,
+    emissive: new THREE.Color(0xffd9a0), emissiveIntensity: 0,
+  });
+  const windows = new THREE.InstancedMesh(mergeGeometries([
+    new THREE.BoxGeometry(35, 1.25, 8.3).translate(-1.5, 4.05, 0),
+    new THREE.BoxGeometry(25, 1.15, 7.3).translate(-3.5, 6.5, 0),
+  ]), winMat, count);
+  // LED outline along each deck edge.
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0,
+  });
+  trimMat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n#ifdef USE_COLOR\ntotalEmissiveRadiance *= vColor.rgb;\n#endif',
+    );
+  };
+  trimMat.customProgramCacheKey = () => 'cruise-trim-1';
+  const edge = (l, w, x, y) => [
+    new THREE.BoxGeometry(l, 0.16, 0.16).translate(x, y, w / 2),
+    new THREE.BoxGeometry(l, 0.16, 0.16).translate(x, y, -w / 2),
+  ];
+  const trim = new THREE.InstancedMesh(mergeGeometries([
+    ...edge(46.3, 9.35, 0, 2.66), ...edge(38.1, 8.3, -1.5, 5.26), ...edge(28.1, 7.3, -3.5, 7.66), ...edge(13.1, 6.1, -6, 9.46),
+  ]), trimMat, count);
+  const color = new THREE.Color();
+  for (let i = 0; i < count; i++) trim.setColorAt(i, color.setHex(CRUISE_TRIM[i % CRUISE_TRIM.length]));
+  trim.instanceColor.needsUpdate = true;
+  for (const mesh of [body, windows, trim]) {
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.frustumCulled = false;
+  }
+  body.castShadow = true;
+  return { body, windows, trim, winMat, trimMat, dummy: new THREE.Object3D(), count };
+}
+
 function wakeTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
