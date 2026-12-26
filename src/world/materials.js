@@ -47,6 +47,20 @@ float vnoise(vec2 p) {
 float box(float x, float a, float b, float w) {
   return smoothstep(a - w, a + w, x) - smoothstep(b - w, b + w, x);
 }
+// A pulse [a, b) repeating every 1, box-filtered over a footprint w: its exact
+// coverage of the pixel. Unlike box() it tends to the duty cycle b - a as the
+// period shrinks below a pixel, so a far grid settles instead of shimmering.
+float pulseSum(float x, float a, float b) { return floor(x) * (b - a) + clamp(fract(x) - a, 0.0, b - a); }
+float pulse(float x, float a, float b, float w) {
+  w = max(w, 1e-4);
+  return (pulseSum(x + 0.5 * w, a, b) - pulseSum(x - 0.5 * w, a, b)) / w;
+}
+// A periodic line drawn with fixed-width smoothsteps aliases once its period
+// nears a pixel. Fade it to its mean over the period first; t is the
+// line's coordinate in periods.
+float settle(float line, float mean, float t) {
+  return mix(line, mean, smoothstep(0.25, 0.6, fwidth(t)));
+}
 vec3 hue(float h) { return clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); }
 `;
 
@@ -422,7 +436,9 @@ const FACADE_MAIN = /* glsl */`
     }
     float valid = 1.0;
     if (kind < 1.5 && !shop && !usePhoto) valid *= step(podiumBlock ? 0.04 : 0.18, hash12(room + 41.0));
-    float inWin = usePhoto ? smoothstep(0.25, 0.75, ph.a) : box(fx, r.x, r.y, wx) * box(fy, r.z, r.w, wy) * valid;
+    // Rooms with no window average out once a cell is a few pixels wide.
+    valid = mix(valid, 1.0 - (podiumBlock ? 0.04 : 0.18) * step(kind, 1.5) * (shop || usePhoto ? 0.0 : 1.0), far);
+    float inWin = usePhoto ? smoothstep(0.25, 0.75, ph.a) : pulse(u, r.x, r.y, wx) * pulse(fyAll, r.z, r.w, wy) * valid;
     gNs *= usePhoto ? 0.0 : 1.0 - inWin;
 
     // frame and mullions, in metres from the window edge
@@ -430,20 +446,23 @@ const FACADE_MAIN = /* glsl */`
     vec2 pm = vec2(fx * cellW, fy * floorH);
     float edge = min(min(pm.x - wmin.x, wmax.x - pm.x), min(pm.y - wmin.y, wmax.y - pm.y));
     float fw = glassy ? 0.045 : 0.065, ew = max(fwidth(edge), 1e-4);
-    float frame = 1.0 - smoothstep(fw - ew, fw + ew, edge);
+    // The frame is a band fw wide inside the opening. Its box-filtered
+    // coverage: a sub-pixel frame dims evenly instead of snapping to a
+    // whole dark pixel wherever a pixel centre happens to land near an edge.
+    float frame = clamp((min(fw, edge + 0.5 * ew) - max(0.0, edge - 0.5 * ew)) / ew, 0.0, 1.0);
     float panes = max(1.0, floor((wmax.x - wmin.x) / 1.25 + 0.5));
-    float mx = fract((pm.x - wmin.x) / max(wmax.x - wmin.x, 0.01) * panes);
+    float mxc = (pm.x - wmin.x) / max(wmax.x - wmin.x, 0.01) * panes;
     float mw = 0.03 * panes / max(wmax.x - wmin.x, 0.01);
-    frame = max(frame, panes > 1.5 ? 1.0 - box(mx, mw, 1.0 - mw, max(fwidth(mx), 1e-4)) : 0.0);
+    frame = max(frame, panes > 1.5 ? 1.0 - pulse(mxc, mw, 1.0 - mw, max(fwidth(mxc), 1e-4)) : 0.0);
     float tallOffice = height > 80.0 && kind > 1.5 && kind < 5.5 ? 1.0 : 0.0;
     // At skyline distance the mullions used to vanish, leaving zebra floor bands.
     float frameFade = mix(1.0 - far, mix(1.0, 0.78, far), tallOffice);
     frame *= usePhoto ? 0.0 : frameFade;
     if (podiumBlock && !usePhoto) {
-      float floorLine = 1.0 - smoothstep(0.0, 0.22, min(fract(v / floorH), 1.0 - fract(v / floorH)));
+      float floorLine = settle(1.0 - smoothstep(0.0, 0.22, min(fract(v / floorH), 1.0 - fract(v / floorH))), 0.22, v / floorH);
       frame = max(frame, floorLine * 0.9);
     }
-    float pier = tallOffice * (1.0 - smoothstep(0.02, 0.1, abs(fract((col + 0.5) / 5.0) - 0.5)));
+    float pier = tallOffice * settle(1.0 - smoothstep(0.02, 0.1, abs(fract((col + 0.5) / 5.0) - 0.5)), 0.12, u / 5.0);
     frame = max(frame, pier);
     float pane = inWin * (1.0 - frame);
     // Refuge and plant floors: Chinese towers over 100 m give up a storey
@@ -540,7 +559,7 @@ const FACADE_MAIN = /* glsl */`
     float slat = smoothstep(0.35, 0.5, fract(pm.y / 0.32)) * (1.0 - far);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.32, 0.34) * (0.72 + 0.28 * slat), louvre);
     if (tallOffice > 0.5 && !usePhoto) {
-      float spandrel = 1.0 - smoothstep(0.0, 0.18, min(fy, 1.0 - fy));
+      float spandrel = settle(1.0 - smoothstep(0.0, 0.18, min(fy, 1.0 - fy)), 0.18, fyAll);
       float spandrelAmt = towerStyle < 0.5 ? 0.32
         : towerStyle < 1.5 ? 0.18
         : towerStyle < 2.5 ? 0.74
@@ -597,11 +616,11 @@ const FACADE_MAIN = /* glsl */`
           : towerStyle < 4.5 ? 6.2
           : 8.0;
         float bay = fract(vWall.x / bayW);
-        float pierCut = 1.0 - smoothstep(0.0, 0.18, bay) * (1.0 - smoothstep(0.82, 1.0, bay));
+        float pierCut = settle(1.0 - smoothstep(0.0, 0.18, bay) * (1.0 - smoothstep(0.82, 1.0, bay)), 0.18, vWall.x / bayW);
         if (towerStyle > 1.5 && towerStyle < 2.5) pierCut = 0.0;
         if (towerStyle > 0.5 && towerStyle < 1.5) pierCut *= 0.25;
         if (towerStyle > 3.5 && towerStyle < 4.5) pierCut *= 0.35;
-        float slab = 1.0 - smoothstep(0.0, 0.2, min(fract(v / floorH), 1.0 - fract(v / floorH)));
+        float slab = settle(1.0 - smoothstep(0.0, 0.2, min(fract(v / floorH), 1.0 - fract(v / floorH))), 0.2, v / floorH);
         float slabAmt = (towerStyle > 1.5 && towerStyle < 2.5) ? 1.0 : 0.72;
         float gridCut = max(pierCut, slab * slabAmt);
         gEmissive *= mix(1.0, 0.1, gridCut);
@@ -650,7 +669,10 @@ const FACADE_MAIN = /* glsl */`
     if (vWall.y > 0.0 && (namedLine || (tall > 0.55 && height > 100.0 && fract(sf * 19.7) > 0.45))) {
       float edgeDist = min(vWall.x, max(vWall.y - vWall.x, 0.0));
       float lineW = mix(0.35, 1.4, far);
-      float side = 1.0 - smoothstep(lineW * 0.4, lineW, edgeDist);
+      // Never thinner than about a pixel and a half: a thinner line crawls
+      // along the corner as the camera moves. A widened line dims to match.
+      float lineFit = max(lineW, 1.5 * fwidth(vWall.x));
+      float side = (1.0 - smoothstep(lineFit * 0.4, lineFit, edgeDist)) * lineW / lineFit;
       float crownLine = smoothstep(0.93, 0.95, v / height) * (1.0 - smoothstep(0.965, 0.975, v / height));
       float pick = fract(sf * 5.3);
       if (namedNight > 1.5 && namedNight < 2.5) pick = 0.2;
@@ -723,9 +745,10 @@ const FACADE_MAIN = /* glsl */`
         gEmissive += podLed * uNight * belt * 0.85;
         gEmissive += pane * vec3(1.0, 0.74, 0.42) * uNight * 0.2 * on;
       }
-      float pierM = 1.0 - smoothstep(0.0, 0.16, abs(fract(vWall.x / mix(3.6, 6.2, fract(sf * 2.3))) - 0.5));
+      float pierT = vWall.x / mix(3.6, 6.2, fract(sf * 2.3));
+      float pierM = settle(1.0 - smoothstep(0.0, 0.16, abs(fract(pierT) - 0.5)), 0.16, pierT);
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.57, 0.6), pierM * 0.85);
-      float beltCourse = smoothstep(0.78, 0.94, fract(v / max(floorH, 0.5)));
+      float beltCourse = settle(smoothstep(0.78, 0.94, fract(v / max(floorH, 0.5))), 0.14, v / max(floorH, 0.5));
       diffuseColor.rgb *= 1.0 - beltCourse * 0.28;
     }
     if (shop) {
