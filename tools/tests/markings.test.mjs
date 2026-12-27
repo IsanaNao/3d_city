@@ -3,8 +3,9 @@ import test from 'node:test';
 import { makeProjection } from '../../src/shared/geo.js';
 import { ROAD } from '../../src/shared/kinds.js';
 import { roadArrays } from '../../src/shared/tilebuild.js';
+import { plotLabels } from '../../src/shared/bank.js';
 import { decodeTile, encodeTile } from '../../src/shared/tileformat.js';
-import { compileDataset } from '../pipeline/compile.mjs';
+import { compileDataset, medianStrips } from '../pipeline/compile.mjs';
 import { buildRoadGraph } from '../pipeline/graph.mjs';
 import { parseCity } from '../pipeline/osm.mjs';
 
@@ -61,7 +62,8 @@ test('one-way, two-way and Bund markings survive tile clipping and decoding', ()
     }
   }
   assert.deepEqual(marks.get(ROAD.PRIMARY), new Set([14.25, 20]));
-  assert.deepEqual(marks.get(ROAD.SECONDARY), new Set([14]));
+  // 4: the plain junction box at the signalled crossing.
+  assert.deepEqual(marks.get(ROAD.SECONDARY), new Set([14, 4]));
   assert.deepEqual(marks.get(ROAD.CROSSWALK), new Set([45, Math.fround(10 + 4 * 3.35 + 0.5)]));
   assert.equal(Math.round(14.25) - 10, 4, 'older viewers still recover the lane count');
 });
@@ -115,4 +117,51 @@ test('two major roads crossing get zebras without a signal node', () => {
     road([[0, -100], [0, 0], [0, 100]], ROAD.SECONDARY),
   ], []);
   assert.equal(graph.crosswalks.length, 4);
+});
+
+test('a junction gets one box that reaches past the crossing roads', () => {
+  const road = (points, cls, width) => ({ points, y: points.map(() => 0), width, cls, drive: true, oneway: false, lanes: 2, speed: 10 });
+  const graph = buildRoadGraph([
+    road([[-100, 0], [0, 0], [100, 0]], ROAD.PRIMARY, 20),
+    road([[0, -100], [0, 0], [0, 100]], ROAD.SECONDARY, 10),
+    road([[300, -100], [300, 0], [300, 100]], ROAD.SECONDARY, 10),
+  ], []);
+  assert.equal(graph.pads.length, 1, 'a street with nothing crossing it gets no box');
+  const [pad] = graph.pads;
+  const xs = pad.ring.map(([x]) => x);
+  const zs = pad.ring.map(([, z]) => z);
+  // The primary arms run 5 + 3 m out, the secondary arms 10 + 3 m.
+  assert.ok(Math.abs(Math.max(...xs) - 8) < 0.01 && Math.abs(Math.min(...xs) + 8) < 0.01);
+  assert.ok(Math.abs(Math.max(...zs) - 13) < 0.01 && Math.abs(Math.min(...zs) + 13) < 0.01);
+  assert.equal(pad.cls, ROAD.PRIMARY);
+  // The corner between two arms is chamfered, not left as a notch.
+  assert.ok(pad.ring.some(([x, z]) => Math.abs(x - 8) < 0.01 && Math.abs(z - 10) < 0.01));
+  assert.ok(pad.ring.some(([x, z]) => Math.abs(x - 5) < 0.01 && Math.abs(z - 13) < 0.01));
+});
+
+test('the gap between the two halves of a boulevard becomes a median, once', () => {
+  const way = (points, width, extra = {}) => ({
+    points, y: points.map(() => 0), width, cls: ROAD.PRIMARY, drive: true, oneway: true, lanes: 3, speed: 14, ...extra,
+  });
+  const medians = medianStrips([
+    way([[-100, 0], [100, 0]], 10),
+    way([[100, 14], [-100, 14]], 10),
+    // too far off to share a median
+    way([[-100, 60], [100, 60]], 10),
+  ], (x, z, r) => Math.hypot(x - 100, z - 7) < r);
+  assert.equal(medians.length, 1);
+  const [m] = medians;
+  assert.ok(m.width.every((w) => Math.abs(w - 4) < 1e-6), 'fills the 4 m between the kerbs');
+  assert.ok(m.a.every(([, z]) => Math.abs(z - 5) < 1e-6) && m.b.every(([, z]) => Math.abs(z - 9) < 1e-6));
+  assert.ok(Math.max(...m.a.map(([x]) => x)) < 100 - 12, 'and stops short of the junction');
+});
+
+test('street blocks are numbered between the roads around them', () => {
+  // A 5 x 5 grid cut by a road down its middle column.
+  const near = new Float32Array(25).fill(40);
+  for (let r = 0; r < 5; r++) near[r * 5 + 2] = 2;
+  const label = plotLabels(near, 5, 5);
+  assert.equal(label[2], -1);
+  assert.equal(new Set([0, 1, 5, 6, 20, 21].map((i) => label[i])).size, 1);
+  assert.notEqual(label[0], label[4]);
 });

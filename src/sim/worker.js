@@ -3,7 +3,8 @@
 // step each frame; while a step is in flight it simply skips asking, so slow
 // frames never queue work up. Pose buffers are transferred, not copied, and
 // handed back for reuse.
-import { roadNearField, segmentsFromFlat } from '../shared/bank.js';
+import { ROAD } from '../shared/kinds.js';
+import { plotLabels, roadNearField, segmentsFromFlat } from '../shared/bank.js';
 import { CAR_STRIDE, PERSON_STRIDE, createStreets, roadSegmentBuffer, stepStreets, writeCarPoses, writePersonPoses } from './poses.js';
 
 let streets = null;
@@ -19,14 +20,19 @@ self.onmessage = async (event) => {
       const segments = roadSegmentBuffer(roads);
       // The terrain's pavement paint needs every grid point's distance to a
       // carriageway; it is measured here rather than on the main thread.
-      const nearRoad = msg.grid ? roadNearField(msg.grid, segmentsFromFlat(segments)) : null;
+      // Service roads (estate lanes, driveways) get no band of pavement and do
+      // not split a block: an estate stays one block with lawns up to its lanes.
+      const streetSegments = roadSegmentBuffer({ edges: roads.edges.filter((edge) => edge.cls !== ROAD.SERVICE) });
+      const nearRoad = msg.grid ? roadNearField(msg.grid, segmentsFromFlat(streetSegments)) : null;
+      const plots = nearRoad ? plotLabels(nearRoad, msg.grid.cols, msg.grid.rows) : null;
       self.postMessage({
         type: 'ready',
         cars: streets.sim ? streets.sim.cars.length : 0,
         people: streets.crowd ? streets.crowd.people.length : 0,
         segments,
         nearRoad,
-      }, nearRoad ? [segments.buffer, nearRoad.buffer] : [segments.buffer]);
+        plots,
+      }, nearRoad ? [segments.buffer, nearRoad.buffer, plots.buffer] : [segments.buffer]);
     } catch (error) {
       self.postMessage({ type: 'error', message: String(error) });
     }

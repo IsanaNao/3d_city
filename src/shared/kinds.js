@@ -46,6 +46,8 @@ export const ROAD = {
   CROSSWALK: 7,
   SIDEWALK: 8,
   RAIL: 9,
+  // Kerbed strip between the two directions of a boulevard.
+  MEDIAN: 10,
 };
 
 export const BFLAG = {

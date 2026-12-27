@@ -843,7 +843,10 @@ export function createGroundMaterial({ carpet = false } = {}) {
           float grain = vnoise(vWorld.xz * 0.9);
           float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
           // grass and trees: the yellower, greyer green of real turf
-          float green = smoothstep(0.03, 0.12, c.g - max(c.r, c.b));
+          // The cover is painted on an 8 m grid; a wobble in the threshold
+          // turns its stair-stepped edges into a ragged verge.
+          float wob = (vnoise(vWorld.xz * 0.17) - 0.5) * 0.04 + (vnoise(vWorld.xz * 0.6) - 0.5) * 0.015;
+          float green = smoothstep(0.02, 0.07, c.g - max(c.r, c.b) + wob);
           // bare earth: brown, much less blue than any paving
           float earth = (1.0 - smoothstep(0.45, 0.55, c.b / max(c.r, 1e-3))) * (1.0 - green);
           float turf = dot(c, vec3(0.3, 0.59, 0.11));
@@ -917,7 +920,7 @@ export function createGroundMaterial({ carpet = false } = {}) {
       .replace('#include <normal_fragment_maps>', PHOTO_NORMAL)
       .replace('#include <lights_fragment_end>', LAMP_READ);
   };
-  material.customProgramCacheKey = () => (carpet ? 'sh-ground-carpet-3' : 'sh-ground-4');
+  material.customProgramCacheKey = () => (carpet ? 'sh-ground-carpet-4' : 'sh-ground-5');
   return material;
 }
 
@@ -945,6 +948,9 @@ const ROAD = /* glsl */`
   bool under = vFlags > 0.5 && vFlags < 1.5;
   bool tunnel = vFlags > 1.5 && vFlags < 2.5;
   bool curb = vFlags > 2.5 && vFlags < 3.5;
+  // a junction box: plain asphalt, no lane paint
+  bool fill = vFlags > 3.5 && vFlags < 4.5;
+  bool median = cls > 9.5 && cls < 10.5;
   float lanes = vFlags > 9.5 ? clamp(floor(vFlags + 0.5) - 10.0, 1.0, 12.0) : 2.0;
   vec2 ruv = vec2(vWorld.x, -vWorld.z);
   if (curb) {
@@ -991,6 +997,25 @@ const ROAD = /* glsl */`
     col = mix(col, vec3(0.72, 0.72, 0.68) * (0.9 + 0.15 * grain), stripe);
     rough = 0.7;
     gNs = 0.0;
+  } else if (median) {
+    // Kerbed median: a concrete kerb along both edges; a narrow one is
+    // concrete all across, a wider one is planted with low shrubs.
+    float width = max(vFlags - 10.0, 0.5);
+    float x = (across * 0.5 + 0.5) * width;
+    float edge = min(x, width - x);
+    float px = max(pixel.x * 0.5 * width, 1e-3);
+    float kerb = 1.0 - smoothstep(0.22 - px, 0.22 + px, edge);
+    vec3 stone = vec3(0.4, 0.39, 0.37) * (0.9 + 0.2 * grain);
+    vec3 green = vec3(0.13, 0.2, 0.08) * (0.65 + 0.7 * vnoise(vWorld.xz * 1.9)) * (0.85 + 0.3 * vnoise(vWorld.xz * 0.37));
+    if (uPhotoOn > 0.5) {
+      int gi = int(G_GRASS);
+      vec2 guv = ruv * uGroundScale[gi] * 1.6;
+      green *= texture(uGroundAlb, vec3(guv, G_GRASS)).rgb / uGroundMean[gi];
+    }
+    vec3 bed = width < 2.0 ? stone : green;
+    col = mix(bed, stone * 1.08, kerb);
+    rough = 0.9;
+    gNs = 0.0;
   } else if (cls > 8.5 && cls < 9.5) {
     col = vec3(0.07, 0.07, 0.075);
     float sleeper = step(0.62, fract(along * 0.85));
@@ -999,7 +1024,7 @@ const ROAD = /* glsl */`
     col = mix(col, vec3(0.5, 0.51, 0.53), rail);
     rough = mix(rough, 0.3, rail);
     if (tunnel) totalEmissiveRadiance += vec3(0.25, 0.55, 0.85) * uNight * 0.45;
-  } else if (!under && !curb && cls < 6.5) {
+  } else if (!under && !curb && !fill && cls < 6.5) {
     // Distances in approximate metres, so paint on the Bund boulevard
     // is no wider than it is on a two-lane road.
     bool oneWay = vFlags - floor(vFlags + 0.5) > 0.125;
@@ -1074,7 +1099,7 @@ export function createRoadMaterial() {
       .replace('#include <normal_fragment_maps>', PHOTO_NORMAL)
       .replace('#include <lights_fragment_end>', LAMP_READ);
   };
-  material.customProgramCacheKey = () => 'sh-road-8';
+  material.customProgramCacheKey = () => 'sh-road-9';
   material.polygonOffset = true;
   material.polygonOffsetFactor = -1;
   material.polygonOffsetUnits = -1;

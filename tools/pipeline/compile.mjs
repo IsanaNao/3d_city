@@ -152,6 +152,62 @@ function appendSkirt(buckets, points, ys, half, drop, areaRect, cls = ROAD.MOTOR
   }
 }
 
+// A flat convex patch (a junction box), fanned from its centre. It goes to
+// the tile its centre is in; a few metres over the tile edge do no harm.
+function appendPatch(buckets, ring, ys, top, cls, flags, areaRect) {
+  if (ring.length < 3) return;
+  let cx = 0;
+  let cz = 0;
+  for (const [x, z] of ring) {
+    cx += x;
+    cz += z;
+  }
+  cx /= ring.length;
+  cz /= ring.length;
+  if (cx < areaRect.minX || cx > areaRect.maxX || cz < areaRect.minZ || cz > areaRect.maxZ) return;
+  const mesh = buckets.get(Math.floor(cx / TILE), Math.floor(cz / TILE)).roads;
+  const v = (x, y, z) => ({ x, y, z, across: 0, along: 0, cls, flags });
+  const centre = v(cx, top, cz);
+  for (let i = 0; i < ring.length; i++) {
+    const j = (i + 1) % ring.length;
+    addTri(mesh, centre, v(ring[i][0], ys[i], ring[i][1]), v(ring[j][0], ys[j], ring[j][1]));
+  }
+}
+
+// A band between two edge lines sampled side by side (a median), with kerb
+// faces dropping from both edges. Each quad goes to the tile of its centre.
+function appendBand(buckets, band, cls, areaRect) {
+  const { a, b, y, width } = band;
+  let along = 0;
+  for (let i = 0; i + 1 < a.length; i++) {
+    const cx = (a[i][0] + b[i][0] + a[i + 1][0] + b[i + 1][0]) / 4;
+    const cz = (a[i][1] + b[i][1] + a[i + 1][1] + b[i + 1][1]) / 4;
+    const step = Math.hypot(a[i + 1][0] - a[i][0], a[i + 1][1] - a[i][1]);
+    if (cx < areaRect.minX || cx > areaRect.maxX || cz < areaRect.minZ || cz > areaRect.maxZ) {
+      along += step;
+      continue;
+    }
+    const mesh = buckets.get(Math.floor(cx / TILE), Math.floor(cz / TILE)).roads;
+    const v = (p, yy, across, s, flags) => ({ x: p[0], y: yy, z: p[1], across, along: s, cls, flags });
+    const a0 = v(a[i], y[i], -1, along, 10 + width[i]);
+    const b0 = v(b[i], y[i], 1, along, 10 + width[i]);
+    const a1 = v(a[i + 1], y[i + 1], -1, along + step, 10 + width[i + 1]);
+    const b1 = v(b[i + 1], y[i + 1], 1, along + step, 10 + width[i + 1]);
+    addTri(mesh, a0, b0, b1);
+    addTri(mesh, a0, b1, a1);
+    for (const side of [a, b]) {
+      const k = (p, yy) => ({ x: p[0], y: yy, z: p[1], across: 1, along, cls: ROAD.SIDEWALK, flags: 3 });
+      const t0 = k(side[i], y[i]);
+      const t1 = k(side[i + 1], y[i + 1]);
+      const d1 = k(side[i + 1], y[i + 1] - 0.3);
+      const d0 = k(side[i], y[i] - 0.3);
+      addTri(mesh, t0, t1, d1);
+      addTri(mesh, t0, d1, d0);
+    }
+    along += step;
+  }
+}
+
 function clipRings(rings, rect, areaRect) {
   if (!rings.length) return null;
   const outer = clipPolygon(rings[0], rect);
@@ -793,6 +849,103 @@ export function carriagewayIndex(roads) {
     }
     return false;
   };
+}
+
+// Raised medians. OSM draws each direction of a boulevard, and a parallel
+// service road, as its own one-way line a few metres from the next; the
+// strip between them was left as bare ground painted like a yard. Wherever a
+// one-way carriageway runs alongside another, 0.6 to 12 m away, the gap is
+// filled with a kerbed median. It stops short of junctions, where the
+// junction box takes over. Each pair is laid once, from the lower-numbered
+// line.
+export function medianStrips(roads, nearJunction = () => false) {
+  const ways = roads.filter((road) => road.drive && road.oneway && !road.bridge && !road.ribbon
+    && road.points.length >= 2 && road.cls !== ROAD.LINK);
+  const size = 24;
+  const cell = (v) => Math.floor(v / size);
+  const grid = new Map();
+  ways.forEach((road, id) => {
+    for (let i = 1; i < road.points.length; i++) {
+      const a = road.points[i - 1];
+      const b = road.points[i];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.1) continue;
+      const seg = { id, road, a, b, ux: (b[0] - a[0]) / len, uz: (b[1] - a[1]) / len, ya: road.y[i - 1], yb: road.y[i] };
+      for (let x = cell(Math.min(a[0], b[0])); x <= cell(Math.max(a[0], b[0])); x++) {
+        for (let z = cell(Math.min(a[1], b[1])); z <= cell(Math.max(a[1], b[1])); z++) {
+          const key = `${x},${z}`;
+          let list = grid.get(key);
+          if (!list) grid.set(key, list = []);
+          list.push(seg);
+        }
+      }
+    }
+  });
+  const reachMax = 12 + 30;
+  const out = [];
+  ways.forEach((road, id) => {
+    const half = road.width / 2;
+    const { points, ys } = densify(road.points, road.y, 4);
+    let run = null;
+    const flush = () => {
+      if (run && run.a.length >= 3 && polylineLength(run.a) >= 8) out.push(run);
+      run = null;
+    };
+    for (let i = 0; i < points.length; i++) {
+      const [x, z] = points[i];
+      const j = Math.min(i + 1, points.length - 1);
+      const k = Math.max(i - 1, 0);
+      const tx = points[j][0] - points[k][0];
+      const tz = points[j][1] - points[k][1];
+      const tl = Math.hypot(tx, tz) || 1;
+      const ux = tx / tl;
+      const uz = tz / tl;
+      let best = null;
+      for (let gx = cell(x - reachMax); gx <= cell(x + reachMax); gx++) {
+        for (let gz = cell(z - reachMax); gz <= cell(z + reachMax); gz++) {
+          for (const s of grid.get(`${gx},${gz}`) || []) {
+            if (s.road === road) continue;
+            if (Math.abs(s.ux * ux + s.uz * uz) < 0.94) continue;
+            const dx = s.b[0] - s.a[0];
+            const dz = s.b[1] - s.a[1];
+            const t = Math.max(0, Math.min(1, ((x - s.a[0]) * dx + (z - s.a[1]) * dz) / (dx * dx + dz * dz)));
+            const qx = s.a[0] + dx * t;
+            const qz = s.a[1] + dz * t;
+            const d = Math.hypot(qx - x, qz - z);
+            const gap = d - half - s.road.width / 2;
+            if (gap < 0.6 || gap > 12) continue;
+            // Side by side, not one ahead of the other.
+            if (Math.abs((qx - x) * ux + (qz - z) * uz) > 0.3 * d) continue;
+            const qy = s.ya + (s.yb - s.ya) * t;
+            if (Math.abs(qy - ys[i]) > 1) continue;
+            if (!best || d < best.d) best = { s, d, gap, qx, qz, qy };
+          }
+        }
+      }
+      if (!best || best.s.id < id) {
+        flush();
+        continue;
+      }
+      const nx = (best.qx - x) / best.d;
+      const nz = (best.qz - z) / best.d;
+      const mx = x + nx * (half + best.gap / 2);
+      const mz = z + nz * (half + best.gap / 2);
+      if (nearJunction(mx, mz, 12 + best.gap / 2)) {
+        flush();
+        continue;
+      }
+      if (run && (run.partner !== best.s.road || Math.abs(run.width.at(-1) - best.gap) > 1.5)) flush();
+      if (!run) run = { partner: best.s.road, a: [], b: [], y: [], width: [], centre: [] };
+      const otherHalf = best.s.road.width / 2;
+      run.a.push([x + nx * half, z + nz * half]);
+      run.b.push([best.qx - nx * otherHalf, best.qz - nz * otherHalf]);
+      run.y.push((ys[i] + best.qy) / 2 + 0.18);
+      run.width.push(best.gap);
+      run.centre.push([mx, mz]);
+    }
+    flush();
+  });
+  return out.map(({ a, b, y, width, centre }) => ({ a, b, y, width, centre }));
 }
 
 // Even samples along a line, with heights carried along. Samples that are
@@ -1484,6 +1637,11 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
   const bridges = collectBridges(elements, proj, sampleDeck);
   const shopStreets = collectShopStreets(elements, proj);
   const nearJunction = pointProximity(junctionPoints(draped, isJunction));
+  const medians = medianStrips(draped, nearJunction);
+  // A pavement tagged on the inner side of a boulevard would lie on its median.
+  const onMedian = carriagewayIndex(medians.map((m) => ({
+    drive: true, points: m.centre, y: m.y, width: Math.max(...m.width),
+  })));
   const props = placeProps(keptBuildings, draped, parsed.land, sampleHeight, nearJunction, parsed.signals, rails, shopStreets);
 
   const buckets = createBuckets();
@@ -1526,13 +1684,14 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
     };
     for (let i = 0; i < points.length; i++) {
       const [x, z] = points[i];
-      if (nearJunction(x, z, 12) || onCarriageway(x, z, ys[i], road, sw / 2 - 0.3)) {
+      if (nearJunction(x, z, 12) || onCarriageway(x, z, ys[i], road, sw / 2 - 0.3) || onMedian(x, z, ys[i], null, sw / 2 - 0.3)) {
         flush();
         continue;
       }
       // Keep the run's first and last samples and the original vertices.
       const last = i + 1 >= points.length || nearJunction(points[i + 1][0], points[i + 1][1], 12)
-        || onCarriageway(points[i + 1][0], points[i + 1][1], ys[i + 1], road, sw / 2 - 0.3);
+        || onCarriageway(points[i + 1][0], points[i + 1][1], ys[i + 1], road, sw / 2 - 0.3)
+        || onMedian(points[i + 1][0], points[i + 1][1], ys[i + 1], null, sw / 2 - 0.3);
       if (cp.length && extra[i] && !last) continue;
       cp.push(points[i]);
       cy.push(ys[i]);
@@ -1574,6 +1733,11 @@ export function compileDataset({ area, elements, grid: rawGrid, demSource = '' }
       appendSkirt(buckets, road.points, road.y, road.width / 2, -0.9, areaRect, ROAD.SIDEWALK, 3);
     }
   }
+  // Laid 3 cm over the arms, so their lane lines stop at the box edge.
+  for (const pad of graph.pads) {
+    appendPatch(buckets, pad.ring, pad.y.map((y) => y + 0.03), pad.top + 0.03, pad.cls, 4, areaRect);
+  }
+  for (const median of medians) appendBand(buckets, median, ROAD.MEDIAN, areaRect);
   for (const mark of graph.crosswalks) {
     appendStrip(buckets, mark.points, mark.y, mark.width / 2, ROAD.CROSSWALK, 10 + mark.width, areaRect);
   }

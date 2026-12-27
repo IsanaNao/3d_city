@@ -131,7 +131,7 @@ export function createStreets({ scene, onReady }) {
             people = createPersonFleet(msg.people);
             scene.add(people.mesh, people.legs, people.heads);
           }
-          onReady?.({ segments: msg.segments, nearRoad: msg.nearRoad });
+          onReady?.({ segments: msg.segments, nearRoad: msg.nearRoad, plots: msg.plots });
           // One zero-length step so parked traffic shows even with ?traffic=0.
           busy = false;
           request(0);
