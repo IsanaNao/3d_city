@@ -3,7 +3,7 @@ import {
   distanceField, embankmentSegments, hardBankHash, roadNearField, segmentsFromFlat,
 } from '../shared/bank.js';
 import { TILE, tileKey, tileOf } from '../shared/geo.js';
-import { KIND_NAME, PROP } from '../shared/kinds.js';
+import { KIND, KIND_NAME, PROP } from '../shared/kinds.js';
 import { decodeTerrain, sampleGrid } from '../shared/terrain.js';
 import { VERSION as TILE_VERSION } from '../shared/tileformat.js';
 import { buildTile, tileContext } from '../shared/tilebuild.js';
@@ -107,9 +107,51 @@ function terrainSheet(grid, waterLevel, embankments, skyline) {
     return !onPromenade(mx, mz, 10);
   };
   return {
-    grid, pos, col: new Float32Array(cols * rows * 3), bank, nearBuilding, cols, rows, step, keepCell,
+    grid, pos, col: new Float32Array(cols * rows * 3), bank, nearBuilding, cols, rows, step, keepCell, skyline,
     wet: Number.isFinite(waterLevel) ? waterLevel : -1e9,
   };
+}
+
+// One cover for each street block, chosen from the buildings that stand in
+// it: an estate of homes gets lawns between its slabs with paths around
+// them, offices, shops and the densely built old city stand in paved yards, and a block with no
+// buildings is a green, scrub or the odd car park. A hash per block picks
+// the shade, so neighbouring blocks still differ.
+const OPEN = 0;
+const ESTATE = 1;
+const YARD = 2;
+function plotCovers(sheet, plots) {
+  const { grid, skyline } = sheet;
+  let count = 0;
+  for (let i = 0; i < plots.length; i++) if (plots[i] >= count) count = plots[i] + 1;
+  const homes = new Uint16Array(count);
+  const others = new Uint16Array(count);
+  const built = new Float32Array(count);
+  const size = new Uint32Array(count);
+  for (let i = 0; i < plots.length; i++) if (plots[i] >= 0) size[plots[i]]++;
+  const b = skyline?.boxes;
+  const stride = skyline?.stride || 8;
+  for (let k = 0; b && k + stride <= b.length; k += stride) {
+    const c = Math.round((b[k] - grid.originX) / grid.step);
+    const r = Math.round((b[k + 1] - grid.originZ) / grid.step);
+    if (c < 0 || r < 0 || c >= grid.cols || r >= grid.rows) continue;
+    const id = plots[r * grid.cols + c];
+    if (id < 0) continue;
+    // Most blocks of flats are tagged only building=yes.
+    const kind = b[k + 7];
+    built[id] += b[k + 2] * b[k + 3];
+    if (kind === KIND.RESIDENTIAL || kind === KIND.OTHER) homes[id]++;
+    else others[id]++;
+  }
+  const cover = new Uint8Array(count);
+  for (let id = 0; id < count; id++) {
+    if (!homes[id] && !others[id]) cover[id] = OPEN;
+    // A block more than a third built over is the old dense city: lanes and
+    // yards, not lawns.
+    else if (built[id] > 0.35 * size[id] * grid.step * grid.step) cover[id] = YARD;
+    else cover[id] = homes[id] >= others[id] ? ESTATE : YARD;
+  }
+  return cover;
 }
 
 // Bare terrain used to be one grey. Paint pavement beside carriageways and a
@@ -120,6 +162,8 @@ function paintTerrain(sheet, roads) {
   // here took a large share of a frame on a city-sized grid.
   const nearRoad = roads?.nearRoad?.length === grid.cols * grid.rows ? roads.nearRoad : roadNearField(grid, roadSegments(roads));
   const n = grid.cols * grid.rows;
+  const plots = roads?.plots?.length === n ? roads.plots : null;
+  const cover = plots ? plotCovers(sheet, plots) : null;
   for (let i = 0; i < n; i++) {
     const x = pos[i * 3];
     const y = pos[i * 3 + 1];
@@ -137,6 +181,24 @@ function paintTerrain(sheet, roads) {
       cr = 0.5 + 0.08 * t;
       cg = 0.48 + 0.08 * t;
       cb = 0.45 + 0.06 * t;
+    } else if (plots && plots[i] >= 0) {
+      const id = plots[i];
+      const h = blockHash(id, 17);
+      const kind = cover[id];
+      if (kind === OPEN) {
+        if (h < 0.5) { cr = 0.4; cg = 0.5; cb = 0.31; }
+        else if (h < 0.75) { cr = 0.44; cg = 0.52; cb = 0.33; }
+        else if (h < 0.88) { cr = 0.52; cg = 0.45; cb = 0.33; }
+        else { cr = 0.56; cg = 0.55; cb = 0.51; }
+      } else if (kind === ESTATE && nearBuilding[i] > 4) {
+        // the lawns between the slabs
+        if (h < 0.6) { cr = 0.39; cg = 0.5; cb = 0.3; }
+        else { cr = 0.44; cg = 0.52; cb = 0.33; }
+      } else if (kind === ESTATE) {
+        cr = 0.6; cg = 0.58; cb = 0.53;
+      } else if (h < 0.45) { cr = 0.6; cg = 0.58; cb = 0.53; }
+      else if (h < 0.8) { cr = 0.54; cg = 0.53; cb = 0.5; }
+      else { cr = 0.65; cg = 0.61; cb = 0.55; }
     } else if (nearBuilding[i] > 26) {
       // Open ground away from any building: the lawns between estate slabs,
       // verges and vacant lots. Mostly scrubby turf, some bare earth, and

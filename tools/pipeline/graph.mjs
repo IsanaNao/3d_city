@@ -81,6 +81,78 @@ function junctionCrosswalks(nodes, arms, onRoad = null) {
   return out;
 }
 
+function convexHull(points) {
+  const pts = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (pts.length < 3) return pts;
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower.at(-2), lower.at(-1), p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper.at(-2), upper.at(-1), p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+// The paved box of a junction. Each arm meets the others with its own end
+// cut square, so the corners between arms showed bare ground and the lane
+// lines of every arm ran on through the middle. One plain patch is laid over
+// the box: each arm is cut just past the roads that cross it, with a 3 m
+// chamfer standing in for the kerb radius.
+function junctionPads(nodes, arms) {
+  const out = [];
+  arms.forEach((list, id) => {
+    if (list.length < 3) return;
+    if (list.some((arm) => arm.piece.road.bridge || arm.piece.road.ribbon)) return;
+    const node = nodes[id];
+    const ends = list.map((arm) => {
+      const points = arm.atEnd ? arm.piece.points : arm.piece.points.slice().reverse();
+      const ys = arm.atEnd ? arm.piece.y : arm.piece.y.slice().reverse();
+      const n = points.length;
+      // The arm's heading away from the node, from its last few metres.
+      const back = pointAlongFromEnd(points, ys, Math.min(6, polylineLength(points))) || { x: points[n - 2][0], z: points[n - 2][1] };
+      const len = Math.hypot(back.x - node.x, back.z - node.z) || 1;
+      return { arm, points, ys, ux: (back.x - node.x) / len, uz: (back.z - node.z) / len, half: arm.piece.road.width / 2 };
+    });
+    const ring = [];
+    let top = -Infinity;
+    let cls = ROAD.RESIDENTIAL;
+    let widest = 0;
+    for (const end of ends) {
+      // How far along this arm its edges clear every road that crosses it.
+      let reach = 0;
+      for (const other of ends) {
+        if (other === end || other.arm.piece.road === end.arm.piece.road) continue;
+        const cos = end.ux * other.ux + end.uz * other.uz;
+        const sin = Math.sqrt(Math.max(0, 1 - cos * cos));
+        // A street that merely carries on does not cross this arm.
+        if (sin < 0.34 && cos < 0) continue;
+        reach = Math.max(reach, other.half / Math.max(sin, 0.34) + end.half * Math.abs(cos) / Math.max(sin, 0.34));
+      }
+      reach = Math.min(Math.min(reach, 25) + 3, polylineLength(end.points));
+      const p = pointAlongFromEnd(end.points, end.ys, reach);
+      if (!p) continue;
+      if (Math.abs(p.y - node.y) > 1.2) return;
+      ring.push([p.x - end.uz * end.half, p.z + end.ux * end.half, p.y], [p.x + end.uz * end.half, p.z - end.ux * end.half, p.y]);
+      top = Math.max(top, end.ys.at(-1));
+      if (end.half > widest) {
+        widest = end.half;
+        cls = end.arm.piece.road.cls;
+      }
+    }
+    if (ring.length < 6) return;
+    const hull = convexHull(ring);
+    if (hull.length < 3) return;
+    out.push({ ring: hull.map(([x, z]) => [x, z]), y: hull.map((p) => p[2]), x: node.x, z: node.z, top, cls: cls === ROAD.MOTORWAY ? ROAD.PRIMARY : cls });
+  });
+  return out;
+}
+
 // A crossing at the same x,z need not connect (e.g. a viaduct).
 // Older geometry-only inputs have no OSM IDs, so keep their coordinate key.
 const nodeKey = (p) => p[2] ?? coordKey(p[0], p[1]);
@@ -185,5 +257,5 @@ export function buildRoadGraph(roads, signals, isSplit = roadJunctions(roads), o
       arm(b, piece, true);
     }
   }
-  return { nodes, edges, crosswalks: junctionCrosswalks(nodes, arms, onRoad) };
+  return { nodes, edges, crosswalks: junctionCrosswalks(nodes, arms, onRoad), pads: junctionPads(nodes, arms) };
 }

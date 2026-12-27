@@ -98,3 +98,30 @@ export function segmentsFromFlat(flat) {
   for (let k = 0; k + 3 < flat.length; k += 4) out.push({ ax: flat[k], az: flat[k + 1], bx: flat[k + 2], bz: flat[k + 3] });
   return out;
 }
+
+// Street blocks: the connected stretches of ground more than `clear` metres
+// from any carriageway centre, numbered from 0. Cells in the street band get
+// -1. The ground paint picks one cover for a whole block from this, so turf
+// and yards end at the streets around them instead of at a fixed square grid.
+export function plotLabels(nearRoad, cols, rows, clear = 10) {
+  const label = new Int32Array(cols * rows).fill(-1);
+  const stack = new Int32Array(cols * rows);
+  let next = 0;
+  for (let start = 0; start < label.length; start++) {
+    if (label[start] !== -1 || nearRoad[start] < clear) continue;
+    let top = 0;
+    stack[top++] = start;
+    label[start] = next;
+    while (top) {
+      const i = stack[--top];
+      const c = i % cols;
+      const r = (i - c) / cols;
+      if (c > 0 && label[i - 1] === -1 && nearRoad[i - 1] >= clear) { label[i - 1] = next; stack[top++] = i - 1; }
+      if (c < cols - 1 && label[i + 1] === -1 && nearRoad[i + 1] >= clear) { label[i + 1] = next; stack[top++] = i + 1; }
+      if (r > 0 && label[i - cols] === -1 && nearRoad[i - cols] >= clear) { label[i - cols] = next; stack[top++] = i - cols; }
+      if (r < rows - 1 && label[i + cols] === -1 && nearRoad[i + cols] >= clear) { label[i + cols] = next; stack[top++] = i + cols; }
+    }
+    next++;
+  }
+  return label;
+}
